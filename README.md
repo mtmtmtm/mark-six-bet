@@ -50,7 +50,7 @@ Import the repository as a Next.js project and use Node.js 24.x and the default 
 
 ## Dashboard
 
-`/` is the Mark Six draw desk: upcoming draw and prize estimate, hot/cold balls, three strategy stake plans, and model equity / win-way tracking. Budget defaults to HK$70 (`/?budget=200` or the 40 / 70 / 200 presets). UI lives in `components/dashboard/` and `lib/dashboard/`.
+`/` is a concise Mark Six dashboard: top strip for next draw, prize estimate, budget, and hot/cold balls; three columns for jackpot / any-prize / breakeven plans with backtest PnL; equity chart below. Budget defaults to HK$70 (`/?budget=200` or the 40 / 70 / 200 presets). UI lives in `components/dashboard/` and `lib/dashboard/`.
 
 ## Portfolio engine
 

@@ -7,6 +7,7 @@ export function BudgetControl({
   onDraft,
   onCommit,
   onPick,
+  compact = false,
 }: {
   budget: number;
   draft: string;
@@ -14,15 +15,16 @@ export function BudgetControl({
   onDraft: (value: string) => void;
   onCommit: (value: string) => void;
   onPick: (value: number) => void;
+  compact?: boolean;
 }) {
   return (
-    <div className="mt-8 max-w-3xl">
-      <label htmlFor="budget" className="mb-2 block text-sm">
-        Budget for the next draw
+    <div className={compact ? "w-full max-w-md lg:w-auto" : "mt-8 max-w-3xl"}>
+      <label htmlFor="budget" className={compact ? "mb-1.5 block text-xs tracking-wide text-gold-bright/85" : "mb-2 block text-sm"}>
+        Budget {compact ? "(HK$)" : "for the next draw"}
       </label>
-      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+      <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
         <div className="budget-field">
-          <span aria-hidden="true">HK$</span>
+          {!compact ? <span aria-hidden="true">HK$</span> : null}
           <input
             id="budget"
             name="budget"
@@ -44,7 +46,7 @@ export function BudgetControl({
             }}
           />
         </div>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Budget presets">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Budget presets">
           {BUDGET_PRESETS.map((preset) => (
             <button
               key={preset}
@@ -57,11 +59,8 @@ export function BudgetControl({
             </button>
           ))}
         </div>
-        <a className="cta w-full sm:w-auto" href="#plans">
-          See the plans
-        </a>
       </div>
-      <p id="budget-hint" className="mt-3 text-sm text-gold-bright">
+      <p id="budget-hint" className="sr-only">
         Whole Hong Kong dollars, from {MIN_BUDGET_HKD.toLocaleString("en-HK")} to {MAX_BUDGET_HKD.toLocaleString("en-HK")}.
       </p>
       {error ? (

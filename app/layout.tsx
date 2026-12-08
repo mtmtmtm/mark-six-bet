@@ -17,7 +17,7 @@ const outfit = Outfit({
 
 export const metadata: Metadata = {
   title: "Hong Kong Mark Six",
-  description: "A draw desk for Hong Kong Mark Six: the next draw, hot and cold numbers, and three ways to budget a stake.",
+  description: "Mark Six dashboard: next draw, hot and cold numbers, and three side-by-side budgeting approaches.",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

@@ -6,8 +6,8 @@ import { formatAxisHkd, formatDay, formatHkd } from "@/lib/dashboard/format";
 import type { AlignedRow, NormalizedBacktest, Tone } from "@/lib/dashboard/types";
 
 const VIEW_W = 800;
-const VIEW_H = 320;
-const PAD = 12;
+const VIEW_H = 240;
+const PAD = 10;
 
 const STROKE: Record<Tone, { width: number; dash?: string }> = {
   jackpot: { width: 2.5 },
