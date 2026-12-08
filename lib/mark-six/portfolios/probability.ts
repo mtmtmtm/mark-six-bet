@@ -60,8 +60,8 @@ export function estimatePrizeTable(draws: readonly Draw[], firstPrizeOverrideHkd
 }
 
 /**
- * Conservative fallback. Tier 1 uses the HK$8M minimum first-division fund
- * HKJC advertises; tiers 2–3 use roughly the lowest dividends seen 2022–2026.
+ * HKJC's HK$8M minimum first-division fund and the full-unit minimums
+ * for tiers 2–3 implied by the 2× prize ladder in Lotteries Rule 3.6.
  */
 export const DEFAULT_PRIZE_TABLE: PrizeTable = [0, 8_000_000, 38_400, 19_200, 9_600, 640, 320, 40];
 

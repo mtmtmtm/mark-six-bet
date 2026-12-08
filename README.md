@@ -59,3 +59,9 @@ Import the repository as a Next.js project and use Node.js 24.x and the default 
 - `GET /api/portfolios/backtest?budget=70&from=&to=&window=100` — walk-forward equity curves, summaries, win-way timelines
 
 Budget is HK$10–1000. Code lives in `lib/mark-six/portfolios/` and `lib/mark-six/pnl/`. Run `npm test` and `npm run backtest -- 70` to check it. Domain helpers follow HKJC's [Types of Entry](https://special.hkjc.com/e-win/en-US/betting-info/marksix/types-of-entry/) and [Lotteries Rules](https://www.hkjc.com/english/betting/template_betting_rule_files/pdf/Lotteries_Rule_3_Eng_20260330.pdf).
+
+### Draw gate
+
+`GET /api/portfolios/recommend` includes `upcomingDraw.gate` when a draw is scheduled. Its `score` is the modeled amount returned per HK$100 of stake, capped at 100. The gate skips scores below 60 or draws without a sales forecast. It labels scores from 60 to below 75 `small` and scores of 75 or more `play`. The model uses the published first-division fund when available and treats a published jackpot component as a floor for an estimated fund. It forecasts sales from comparable historical draws and uses a Poisson sharing model for first-division payouts. Fixed prizes contribute about HK$21 of the modeled return per HK$100 staked. The actual payout can still be zero.
+
+`GET /api/portfolios/backtest` includes `drawGate.decisions` and a per-strategy `drawGate.strategies` comparison of `alwaysPlay` and `gateFiltered`. Both paths use the same tickets and legal stake on draws marked `small` or `play`. The gate stakes zero on skipped draws. Each path reports `totalStake`, `netPnl`, `roi`, `drawsPlayed`, and `centsBack` per 100 staked. `roi` and `centsBack` are `null` when the path stakes nothing. The snapshot lacks archived pre-draw fund announcements, so each historical decision estimates the fund and sales from earlier results using the draw's Snowball status and the preceding first-division misses.

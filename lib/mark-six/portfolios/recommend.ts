@@ -2,6 +2,7 @@ import { PARTIAL_UNIT_HKD } from "../rules";
 import type { Draw, MarkSixSnapshot } from "../types";
 import { getUpcomingDraws } from "../store";
 import { hotToCold, mainFrequencies } from "../analysis/frequency";
+import { evaluateScheduledDrawGate, type DrawGate } from "../draw-gate/model";
 import { TOTAL_LINES } from "./combinatorics";
 import { estimatePrizeTable, expectedPayout } from "./probability";
 import { STRATEGIES, STRATEGY_IDS, buildPortfolio, optimalBreakevenShape, strategyProbabilities } from "./strategies";
@@ -101,9 +102,8 @@ function rationale(
       `Trade-off: every line shares the banker set, so wins cluster. P(any prize) is only ${pct(probabilities.anyPrize)}.`,
     );
     if (context.estimatedFirstPrizeHkd !== null) {
-      notes.push(`Upcoming 1st-division estimate: ${hkd(context.estimatedFirstPrizeHkd)}${context.isSnowball ? " (Snowball draw)" : ""}. A partial-unit line wins half of a full-unit share.`);
+      notes.push(`The upcoming 1st-division fund is estimated at ${hkd(context.estimatedFirstPrizeHkd)}${context.isSnowball ? " for this Snowball draw" : ""}. A partial-unit line wins half of a full-unit share.`);
     }
-    if (context.isSnowball === false) notes.push("Odds are the same every draw, but expected value per dollar is better in Snowball or rollover draws.");
   } else if (id === "anyPrize") {
     const tickets7 = Math.min(tickets.length, 7);
     notes.push(
@@ -172,6 +172,7 @@ export interface RecommendationResponse {
     snowballName: string | null;
     estimatedFirstPrizeHkd: number | null;
     jackpotHkd: number | null;
+    gate: DrawGate;
   } | null;
   prizeAssumptions: { unitPrizeHkd: TierRecord; basis: string };
   frequencies: { basedOnDraws: number; latestDrawId: string | null; hot: number[]; cold: number[] };
@@ -184,7 +185,9 @@ export function recommend(snapshot: MarkSixSnapshot, budgetHkd: number, window: 
   const counts = mainFrequencies(recent);
   const ranking = hotToCold(counts);
   const next = getUpcomingDraws(snapshot, now)[0] ?? null;
-  const prizes = estimatePrizeTable(snapshot.draws, next?.estimatedFirstPrizeHkd);
+  const gate = next ? evaluateScheduledDrawGate(next, snapshot.draws) : null;
+  const prizes = estimatePrizeTable(snapshot.draws);
+  if (gate) prizes[1] = gate.inputs.expectedFirstPrizeUnitDividendHkd;
   const context: RecommendationContext = {
     windowDraws: recent.length,
     hot: ranking.slice(0, 5),
@@ -196,7 +199,7 @@ export function recommend(snapshot: MarkSixSnapshot, budgetHkd: number, window: 
   return {
     budgetHkd,
     window,
-    upcomingDraw: next && {
+    upcomingDraw: next && gate && {
       id: next.id,
       drawNo: next.drawNo,
       drawAt: next.drawAt,
@@ -205,18 +208,19 @@ export function recommend(snapshot: MarkSixSnapshot, budgetHkd: number, window: 
       snowballName: next.snowballName,
       estimatedFirstPrizeHkd: next.estimatedFirstPrizeHkd,
       jackpotHkd: next.jackpotHkd,
+      gate,
     },
     prizeAssumptions: {
       unitPrizeHkd: tierRecord(prizes),
-      basis: `Full-unit dividends. Tiers 4–7 use the standard prizes. Tiers 2–3 use the median historical dividend in draws with winners. Tier 1 uses ${next?.estimatedFirstPrizeHkd ? "the published estimate for the upcoming draw" : "the median historical dividend"}, ignoring sharing. Partial-unit lines win half.`,
+      basis: `Full-unit dividends. Tiers 4–7 use the standard prizes. Tiers 2–3 use the median historical dividend in draws with winners. Tier 1 uses ${gate ? "the draw gate's share-adjusted dividend estimate" : "the median historical dividend"}. Partial-unit lines win half.`,
     },
     frequencies: { basedOnDraws: recent.length, latestDrawId: recent[0]?.id ?? null, hot: context.hot, cold: context.cold },
     strategies,
     notes: [
       "Every 6/49 combination is equally likely in every draw. Hot and cold frequencies are used to pick concrete balls, not to improve odds.",
       strategies.every((strategy) => strategy.expectedReturnRatio < 1)
-        ? "Expected return is below the stake for every strategy. Use these plans to choose which kind of win to aim for, not as a way to profit."
-        : "Expected return can exceed the stake only through an unusually large 1st-division fund, and only before jackpot sharing. Most draws still return less than the stake.",
+        ? "The modeled return is below the stake for every strategy."
+        : "A high modeled return is an average over possible outcomes. The actual payout can still be zero.",
     ],
   };
 }
