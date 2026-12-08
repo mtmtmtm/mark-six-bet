@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { runBacktest } from "../lib/mark-six/pnl/backtest";
 import { recommend } from "../lib/mark-six/portfolios/recommend";
+import { DEFAULT_BUDGET_HKD } from "../lib/mark-six/portfolios/strategies";
 import type { MarkSixSnapshot } from "../lib/mark-six/types";
 
 const [budgetArg, from, to] = process.argv.slice(2);
-const budgetHkd = Number(budgetArg ?? 70);
+const budgetHkd = Number(budgetArg ?? DEFAULT_BUDGET_HKD);
 const snapshot: MarkSixSnapshot = JSON.parse(readFileSync(join(process.cwd(), "data", "mark-six.json"), "utf8"));
 const pct = (value: number) => `${(value * 100).toFixed(2)}%`;
 

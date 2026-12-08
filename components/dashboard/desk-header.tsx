@@ -83,6 +83,11 @@ export function DeskHeader({
               <p className="text-[0.65rem] font-semibold tracking-[0.18em] text-gold-bright/85 uppercase">
                 Draw gate · next draw
               </p>
+              {gate.action === "skip" ? (
+                <p className="num mt-1 text-lg font-semibold leading-snug">
+                  Skip keeps {formatHkd(budget)} · HK$100 kept per HK$100
+                </p>
+              ) : null}
               <p className="mt-1 text-sm leading-snug text-paper/85">{gateLine(gate)}</p>
               {gate.perHundredHkd !== null ? (
                 <p className="num mt-1 text-sm text-paper/75">

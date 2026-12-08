@@ -36,6 +36,7 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [viewMode, setViewMode] = useState<BacktestViewMode>(DEFAULT_BACKTEST_VIEW);
+  const [showSkipPlans, setShowSkipPlans] = useState(false);
   const [portfolio, setPortfolio] = useState<PortfolioSnapshot | null>(null);
 
   useEffect(() => {
@@ -49,6 +50,7 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
 
   const pending = portfolio === null || portfolio.budget !== budget || portfolio.attempt !== attempt;
   const recommend: LoadState<NormalizedRecommend> = pending ? { status: "loading" } : portfolio.recommend;
+  const gate = recommend.status === "ready" ? recommend.data.gate : null;
   const backtest: LoadState<NormalizedBacktest[]> = pending ? { status: "loading" } : portfolio.backtest;
 
   function commit(raw: string) {
@@ -60,6 +62,7 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
     setBudgetError(null);
     setDraft(String(next));
     if (next === budget) return;
+    setShowSkipPlans(false);
     setBudget(next);
     publishBudget(next);
   }
@@ -68,7 +71,10 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
     ? new Map(recommend.data.strategies.map((strategy) => [strategy.id, strategy.label]))
     : EMPTY_LABELS;
   const scraped = desk.schedule?.lastScrapeAt || null;
-  const retry = () => setAttempt((current) => current + 1);
+  const retry = () => {
+    setShowSkipPlans(false);
+    setAttempt((current) => current + 1);
+  };
 
   return (
     <div className="desk-shell min-h-svh">
@@ -76,7 +82,7 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
         schedule={desk.schedule}
         prize={desk.prize}
         hotCold={desk.hotCold}
-        gate={recommend.status === "ready" ? recommend.data.gate : null}
+        gate={gate}
         gateReady={recommend.status === "ready"}
         budget={budget}
         draft={draft}
@@ -98,6 +104,9 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
             backtest={backtest}
             viewMode={viewMode}
             onViewMode={setViewMode}
+            skip={gate?.action === "skip"}
+            showSkipPlans={showSkipPlans}
+            onToggleSkipPlans={() => setShowSkipPlans((shown) => !shown)}
             onRetry={retry}
           />
           <PortfolioTrack budget={budget} state={backtest} labels={labels} viewMode={viewMode} onViewMode={setViewMode} />

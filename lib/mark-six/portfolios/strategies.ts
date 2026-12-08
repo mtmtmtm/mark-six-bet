@@ -8,7 +8,8 @@ import type { PortfolioProbabilities, PrizeTable, StrategyId, Ticket } from "./t
 
 export const MIN_BUDGET_HKD = 10;
 export const MAX_BUDGET_HKD = 1000;
-export const DEFAULT_BUDGET_HKD = 70;
+/** Same default as the desk (`lib/dashboard/format.ts`). */
+export const DEFAULT_BUDGET_HKD = 20;
 
 export const STRATEGY_IDS: readonly StrategyId[] = ["jackpot", "anyPrize", "breakeven"];
 

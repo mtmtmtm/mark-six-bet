@@ -184,6 +184,50 @@ body {
   font-size: 0.78rem;
 }
 
+.ticket-slip-scroll {
+  max-height: 26rem;
+  overflow-y: auto;
+  padding-right: 0.25rem;
+  overscroll-behavior: contain;
+}
+
+.ticket-slip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.6rem;
+}
+
+.slip-button {
+  min-height: 2rem;
+  padding: 0 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.slip-button:hover {
+  color: var(--ink);
+  border-color: var(--ink-soft);
+}
+
+@media print {
+  .ticket-slip-scroll {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .ticket-slip-actions {
+    display: none;
+  }
+}
+
 .budget-field {
   display: flex;
   align-items: center;

@@ -373,6 +373,7 @@ function parseStrategy(value: unknown, index: number, seen: Set<string>): Normal
     probabilities: probabilitiesFrom(value.estimatedProbabilities ?? value.probabilities),
     combinationCount,
     hiddenGroupCount: Math.max(0, allGroups.length - MAX_BALL_GROUPS),
+    slipGroups: allGroups,
     expectedReturn: expectedReturnFrom(value),
     crowd: crowdFrom(value),
   };

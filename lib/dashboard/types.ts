@@ -65,6 +65,8 @@ export interface NormalizedStrategy {
   probabilities: ProbabilityItem[];
   combinationCount: number | null;
   hiddenGroupCount: number;
+  /** Every ticket line, untruncated, for the slip expand/copy view. */
+  slipGroups: BallGroup[];
   expectedReturn: ExpectedReturn;
   crowd: CrowdShare | null;
 }

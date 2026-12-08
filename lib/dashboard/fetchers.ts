@@ -4,12 +4,12 @@ import type { LoadState, NormalizedBacktest, NormalizedRecommend } from "@/lib/d
 /**
  * Portfolio routes from the math engine.
  *
- * GET /api/portfolios/recommend?budget=70
+ * GET /api/portfolios/recommend?budget=20
  *   { upcomingDraw, gate?, strategies: [{ id, label, budgetHkd, ticketPlan[], combinations,
  *     numbers, estimatedProbabilities, expectedReturnRatio, expectedPayoutHkd, rationale[],
  *     crowdScore?, relativeDemand? }] }
  *
- * GET /api/portfolios/backtest?budget=70
+ * GET /api/portfolios/backtest?budget=20
  *   { strategies: [{ id, equityCurve: [{ drawId, drawDate, stake, payout, pnl, equity }],
  *     summary: { totalStake, totalPayout, netPnl, winWays: { tierCounts } },
  *     gateFiltered?: { equityCurve, summary, skippedDraws } }] }

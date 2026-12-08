@@ -1,9 +1,10 @@
 import { HONG_KONG_TIME_ZONE } from "@/lib/mark-six/dates";
 import type { Tone } from "@/lib/dashboard/types";
 
+/** Desk bounds match the portfolio API (`lib/mark-six/portfolios/strategies.ts`). */
 export const DEFAULT_BUDGET_HKD = 20;
-export const MIN_BUDGET_HKD = 5;
-export const MAX_BUDGET_HKD = 5000;
+export const MIN_BUDGET_HKD = 10;
+export const MAX_BUDGET_HKD = 1000;
 export const BUDGET_PRESETS = [20, 40, 70] as const;
 
 export type BacktestViewMode = "gate" | "always";

@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import { NumberGroups } from "@/components/dashboard/balls";
+import { TicketSlip } from "@/components/dashboard/ticket-slip";
 import { ViewModeToggle } from "@/components/dashboard/view-mode-toggle";
 import {
   formatCount,
@@ -215,7 +215,7 @@ function ApproachColumn({
       {strategy.tone === "jackpot" && strategy.crowd ? <CrowdNote crowd={strategy.crowd} /> : null}
 
       <div className="mt-3 min-h-0 flex-1">
-        <NumberGroups groups={strategy.groups.slice(0, 4)} hiddenCount={strategy.hiddenGroupCount + Math.max(0, strategy.groups.length - 4)} compact />
+        <TicketSlip groups={strategy.slipGroups} heading={strategy.label} />
       </div>
 
       {shown ? (
@@ -259,6 +259,9 @@ export function ApproachColumns({
   backtest,
   viewMode,
   onViewMode,
+  skip,
+  showSkipPlans,
+  onToggleSkipPlans,
   onRetry,
 }: {
   budget: number;
@@ -266,6 +269,9 @@ export function ApproachColumns({
   backtest: LoadState<NormalizedBacktest[]>;
   viewMode: BacktestViewMode;
   onViewMode: (mode: BacktestViewMode) => void;
+  skip: boolean;
+  showSkipPlans: boolean;
+  onToggleSkipPlans: () => void;
   onRetry: () => void;
 }) {
   const strategies = recommend.status === "ready" ? recommend.data.strategies : [];
@@ -284,10 +290,12 @@ export function ApproachColumns({
               ? `Draw ${recommend.data.drawLabel}`
               : "Approaches"}
           </p>
-          <h1 className="font-display text-2xl tracking-tight sm:text-3xl">
-            Three ways to spend {formatHkd(budget)}
+          <h1 className={skip ? "font-display text-xl tracking-tight" : "font-display text-2xl tracking-tight sm:text-3xl"}>
+            {skip ? "Optional ticket plans" : `Three ways to spend ${formatHkd(budget)}`}
           </h1>
-          {belowStake ? (
+          {skip ? (
+            <p className="mt-1 text-sm text-ink-soft">The draw gate recommends keeping your budget.</p>
+          ) : belowStake ? (
             <p className="mt-1 max-w-xl text-sm text-ink-soft">
               Every approach expects less back than it stakes.
               {bestId ? " Least negative is still a loss." : ""}
@@ -295,6 +303,17 @@ export function ApproachColumns({
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {skip && strategies.length > 0 ? (
+            <button
+              type="button"
+              className="stepper"
+              aria-controls="ticket-plans"
+              aria-expanded={showSkipPlans}
+              onClick={onToggleSkipPlans}
+            >
+              {showSkipPlans ? "Hide plans" : "Show plans anyway"}
+            </button>
+          ) : null}
           <ViewModeToggle value={viewMode} onChange={onViewMode} />
           {(recommend.status === "error" || backtest.status === "error") ? (
             <button type="button" className="stepper" onClick={onRetry}>
@@ -335,7 +354,10 @@ export function ApproachColumns({
       ) : null}
 
       {strategies.length > 0 ? (
-        <div className="grid gap-3 lg:grid-cols-3 lg:items-stretch">
+        <div
+          id="ticket-plans"
+          className={skip && !showSkipPlans ? "hidden" : "grid gap-3 lg:grid-cols-3 lg:items-stretch"}
+        >
           {strategies.map((strategy) => (
             <ApproachColumn
               key={strategy.id}

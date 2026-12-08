@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseBacktest, parseRecommend } from "./parse";
 import { leastNegativeId, returnBands } from "./returns";
+import { slipLines } from "./slip";
 
 const point = (drawId: string, equity: number, pnl: number) => ({
   drawId,
@@ -149,5 +150,22 @@ describe("profit literacy fields", () => {
     });
     assert.equal(parsed?.strategies[0]?.expectedReturn.perHundredHkd, 54);
     assert.equal(parsed?.strategies[0]?.expectedReturn.ratio, 0.54);
+  });
+});
+
+describe("ticket slip", () => {
+  it("keeps every line in slipGroups and formats copy text one line per ticket", () => {
+    const lines = Array.from({ length: 12 }, (_, i) => [49 - i, 1 + i, 10 + i, 20 + i, 30 + i, 40 - i]);
+    const parsed = parseRecommend({ strategies: [{ id: "jackpot", label: "Jackpot", combinations: lines }] });
+    const strategy = parsed?.strategies[0];
+    assert.equal(strategy?.groups.length, 8);
+    assert.equal(strategy?.slipGroups.length, 12);
+    const text = slipLines(strategy?.slipGroups ?? []);
+    assert.equal(text.length, 12);
+    assert.equal(text[0], "Line 1: 01 10 20 30 40 49");
+    assert.deepEqual(
+      slipLines([{ label: "Bankers", balls: [7, 3] }, { label: "Legs", balls: [9, 1, 22] }]),
+      ["Banker 1: 03 07 | Legs: 01 09 22"],
+    );
   });
 });
