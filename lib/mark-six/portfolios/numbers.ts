@@ -1,32 +1,35 @@
 import { BALL_COUNT } from "../rules";
 import { hotToCold } from "../analysis/frequency";
+import { relativeDemand, type CrowdModel } from "./crowd";
 
 /**
- * Heuristic popularity score for a ball among human players. It does not
- * change win probability (every ball is equally likely), only how many other
- * winners would share a parimutuel 1st–3rd prize. Signals: birthday numbers
- * 1–31 (and month numbers 1–12), the lucky digit 8, the unlucky digit 4, and
- * recently "hot" balls that many players chase.
+ * Ball order for low-crowd lines under a fitted crowd model (least crowded
+ * first). The first `greedyPositions` balls are picked one at a time to keep
+ * the group chosen so far as uncrowded as possible, so pair effects
+ * (consecutive numbers, shared last digits) count; the rest follow each ball's
+ * own demand. Ties prefer higher balls. Crowd demand never changes win odds.
  */
-export function popularityScore(ball: number, hotSet: ReadonlySet<number>): number {
-  let score = 0;
-  if (ball <= 31) score += 2;
-  if (ball <= 12) score += 1;
-  if (ball % 10 === 8) score += 0.5;
-  if (ball % 10 === 4) score -= 0.25;
-  if (hotSet.has(ball)) score += 0.5;
-  return score;
-}
-
-/** Least popular first. Ties prefer colder, then higher balls. */
-export function unpopularOrder(counts: readonly number[]): number[] {
-  const hotSet = new Set(hotToCold(counts).slice(0, 10));
-  return Array.from({ length: BALL_COUNT }, (_, index) => index + 1).sort(
-    (left, right) =>
-      popularityScore(left, hotSet) - popularityScore(right, hotSet)
-      || counts[left] - counts[right]
-      || right - left,
-  );
+export function lowCrowdOrder(model: CrowdModel, greedyPositions = 15): number[] {
+  const balls = Array.from({ length: BALL_COUNT }, (_, index) => index + 1);
+  const single = new Map(balls.map((ball) => [ball, relativeDemand(model, [ball])]));
+  const byOwnDemand = [...balls].sort((left, right) => single.get(left)! - single.get(right)! || right - left);
+  const chosen: number[] = [];
+  const remaining = new Set(byOwnDemand);
+  while (chosen.length < Math.min(greedyPositions, BALL_COUNT)) {
+    let best = -1;
+    let bestDemand = Infinity;
+    for (const ball of byOwnDemand) {
+      if (!remaining.has(ball)) continue;
+      const demand = relativeDemand(model, [...chosen, ball]);
+      if (demand < bestDemand - 1e-12) {
+        best = ball;
+        bestDemand = demand;
+      }
+    }
+    chosen.push(best);
+    remaining.delete(best);
+  }
+  return [...chosen, ...byOwnDemand.filter((ball) => remaining.has(ball))];
 }
 
 /** Alternates hottest and coldest remaining balls: hot1, cold1, hot2, cold2, … */

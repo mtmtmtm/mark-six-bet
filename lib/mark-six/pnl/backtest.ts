@@ -1,6 +1,7 @@
 import type { PrizeTier } from "../rules";
 import type { Draw } from "../types";
 import { chronological, mainFrequencies } from "../analysis/frequency";
+import { crowdObservations, fitCrowdModelFromRows } from "../portfolios/crowd";
 import { estimatePrizeTable, expectedPayout } from "../portfolios/probability";
 import { STRATEGIES, STRATEGY_IDS, buildPortfolio, strategyProbabilities } from "../portfolios/strategies";
 import { emptyTierCounts, fixedPrize, scoreTicket, ticketCost, tierRecord } from "../portfolios/tickets";
@@ -114,6 +115,7 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
   const to = options.to ?? null;
   const ids = options.strategies ?? STRATEGY_IDS;
   const modelPrizes = estimatePrizeTable(ordered);
+  const crowdRows = ids.includes("jackpot") ? crowdObservations(ordered) : [];
   const indices = ordered
     .map((draw, index) => ({ draw, index }))
     .filter(({ draw }) => (!from || draw.drawDate >= from) && (!to || draw.drawDate <= to));
@@ -137,7 +139,10 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
 
     for (const { draw, index } of indices) {
       const history = ordered.slice(Math.max(0, index - window), index);
-      const tickets = buildPortfolio(id, budgetHkd, mainFrequencies(history));
+      const crowd = id === "jackpot"
+        ? fitCrowdModelFromRows(crowdRows.filter((row) => row.drawDate < draw.drawDate))
+        : undefined;
+      const tickets = buildPortfolio(id, budgetHkd, mainFrequencies(history), crowd);
       modelTickets = tickets;
       const prizes = drawPrizeTable(draw);
       const main = new Set(draw.numbers);
@@ -229,7 +234,8 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
     drawCount: indices.length,
     assumptions: [
       "One portfolio per strategy per draw, each staking the same budget. Equity is cumulative P&L from zero.",
-      `Balls are chosen from main-number frequencies of up to ${window} preceding draws (walk-forward, no look-ahead).`,
+      `Any-prize and breakeven balls are spread using main-number frequencies of up to ${window} preceding draws (walk-forward, no look-ahead).`,
+      "Jackpot lines use the crowd model refitted before each draw on all earlier draws' dividends only (walk-forward). It changes who would share a win, not the odds.",
       "Tiers 4–7 pay the standard HK$9,600 / 640 / 320 / 40 per full unit. Tiers 1–3 pay the draw's published dividend. Partial-unit lines win half.",
       "A tier 1–3 win in a draw with no published winners has no usable dividend. It counts as a win with payout 0 and is flagged `unpriced`.",
       "Our stakes are assumed not to change dividends (no extra sharing).",
