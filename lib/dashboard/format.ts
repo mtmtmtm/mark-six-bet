@@ -124,3 +124,19 @@ export function resultWord(net: number | null): string {
   if (net < 0) return "Behind";
   return "Flat";
 }
+
+export function formatPct(value: number | null | undefined, digits = 1): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const percent = value * 100;
+  const abs = Math.abs(percent);
+  const places = abs >= 10 ? Math.min(digits, 1) : abs >= 1 ? digits : Math.max(digits, 2);
+  const signed = percent > 0 ? `+${percent.toFixed(places)}` : percent.toFixed(places);
+  return `${signed}%`;
+}
+
+export function formatRatePct(value: number | null | undefined, digits = 1): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const percent = value * 100;
+  const places = percent > 0 && percent < 0.1 ? 2 : digits;
+  return `${percent.toFixed(places)}%`;
+}

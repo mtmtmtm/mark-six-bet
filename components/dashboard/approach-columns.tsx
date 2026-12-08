@@ -2,13 +2,14 @@
 
 import type { CSSProperties } from "react";
 import { NumberGroups } from "@/components/dashboard/balls";
-import { formatCount, formatHkd, resultWord, TONE_NAME } from "@/lib/dashboard/format";
+import { formatCount, formatHkd, formatPct, formatRatePct, resultWord, TONE_NAME } from "@/lib/dashboard/format";
 import type {
   LoadState,
   NormalizedBacktest,
   NormalizedRecommend,
   NormalizedStrategy,
   ProbabilityItem,
+  TierHit,
   Tone,
 } from "@/lib/dashboard/types";
 
@@ -47,6 +48,40 @@ function recordError(code: number | "network" | "shape"): string {
   if (code === "network") return "Model record unreachable.";
   if (code === "shape") return "Model record shape unexpected.";
   return `Model record status ${code}.`;
+}
+
+function PrizeWinTable({ tiers }: { tiers: readonly TierHit[] }) {
+  if (tiers.length === 0) return null;
+  return (
+    <div className="mt-3">
+      <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Wins by prize</p>
+      <table className="prize-sheet mt-1.5 w-full text-xs">
+        <caption className="sr-only">Win count and win rate by prize division</caption>
+        <thead>
+          <tr>
+            <th scope="col" className="text-left">Prize</th>
+            <th scope="col" className="text-right">Wins</th>
+            <th scope="col" className="text-right">Rate</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tiers.map((tier) => {
+            const wins = tier.drawWins ?? tier.count;
+            return (
+              <tr key={tier.label}>
+                <th scope="row" className="font-medium text-ink">{tier.label.replace(" prize", "")}</th>
+                <td className="num text-right">{wins.toLocaleString("en-HK", { maximumFractionDigits: 0 })}</td>
+                <td className="num text-right">{formatRatePct(tier.rate)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <p className="mt-1 text-[0.65rem] leading-snug text-ink-soft">
+        Wins = draws with that division. Rate = wins ÷ draws played.
+      </p>
+    </div>
+  );
 }
 
 function ApproachColumn({
@@ -108,11 +143,15 @@ function ApproachColumn({
 
       {track ? (
         <footer className="mt-4 border-t border-line pt-3">
-          <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Backtest PnL</p>
+          <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
+            Backtest PnL
+            {track.stats.drawCount ? ` · ${track.stats.drawCount.toLocaleString("en-HK")} draws` : ""}
+          </p>
           <p className={`num mt-1 font-display text-2xl leading-none ${resultClass}`}>
             <span className="mr-1.5 align-middle font-sans text-[0.65rem] font-semibold tracking-[0.12em] uppercase">{word}</span>
-            {formatHkd(track.stats.netPnlHkd)}
+            {formatPct(track.stats.roi)}
           </p>
+          <p className={`num mt-1 text-sm ${resultClass}`}>{formatHkd(track.stats.netPnlHkd)}</p>
           <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             <div className="flex justify-between gap-2">
               <dt className="text-ink-soft">Staked</dt>
@@ -123,15 +162,7 @@ function ApproachColumn({
               <dd className="num">{formatHkd(track.stats.totalPayoutHkd)}</dd>
             </div>
           </dl>
-          {track.tiers.length > 0 ? (
-            <ul className="mt-2 flex flex-wrap gap-1.5">
-              {track.tiers.filter((tier) => tier.count > 0).map((tier) => (
-                <li key={tier.label} className="tier-chip num">
-                  {tier.label.replace(" prize", "")} {tier.count.toLocaleString("en-HK", { maximumFractionDigits: 0 })}
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          <PrizeWinTable tiers={track.tiers} />
         </footer>
       ) : null}
     </article>

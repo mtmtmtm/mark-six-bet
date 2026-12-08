@@ -83,7 +83,12 @@ export interface EquityPoint {
 
 export interface TierHit {
   label: string;
+  /** Winning lines (or hit units) in this division. */
   count: number;
+  /** Draws with at least one win in this division. */
+  drawWins: number | null;
+  /** drawWins / drawCount, or null when unknown. */
+  rate: number | null;
 }
 
 export interface MoneyStats {
@@ -91,6 +96,9 @@ export interface MoneyStats {
   totalStakeHkd: number | null;
   totalPayoutHkd: number | null;
   endingEquityHkd: number | null;
+  /** netPnl / totalStake as a fraction (e.g. -0.72 = -72%). */
+  roi: number | null;
+  drawCount: number | null;
   source: "summary" | "curve";
 }
 

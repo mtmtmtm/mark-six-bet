@@ -303,11 +303,40 @@ function tierOrder(label: string): number {
 }
 
 function mergeTiers(hits: readonly TierHit[]): TierHit[] {
-  const totals = new Map<string, number>();
-  for (const hit of hits) totals.set(hit.label, (totals.get(hit.label) ?? 0) + hit.count);
+  const totals = new Map<string, { count: number; drawWins: number | null }>();
+  for (const hit of hits) {
+    const prev = totals.get(hit.label);
+    if (!prev) {
+      totals.set(hit.label, { count: hit.count, drawWins: hit.drawWins });
+      continue;
+    }
+    totals.set(hit.label, {
+      count: prev.count + hit.count,
+      drawWins: prev.drawWins === null && hit.drawWins === null
+        ? null
+        : (prev.drawWins ?? 0) + (hit.drawWins ?? 0),
+    });
+  }
   return [...totals.entries()]
-    .map(([label, count]) => ({ label, count }))
+    .map(([label, value]) => ({ label, count: value.count, drawWins: value.drawWins, rate: null as number | null }))
     .sort((left, right) => tierOrder(left.label) - tierOrder(right.label) || left.label.localeCompare(right.label));
+}
+
+function withTierRates(tiers: readonly TierHit[], drawCount: number | null): TierHit[] {
+  return tiers.map((tier) => ({
+    ...tier,
+    rate: drawCount && drawCount > 0 && tier.drawWins !== null ? tier.drawWins / drawCount : null,
+  }));
+}
+
+function completePrizeTiers(tiers: readonly TierHit[], drawCount: number | null): TierHit[] {
+  const byLabel = new Map(tiers.map((tier) => [tier.label, tier]));
+  const complete = [1, 2, 3, 4, 5, 6, 7].map((tier) => {
+    const label = divisionName(tier);
+    const existing = byLabel.get(label);
+    return existing ?? { label, count: 0, drawWins: 0, rate: drawCount && drawCount > 0 ? 0 : null };
+  });
+  return withTierRates(complete, drawCount);
 }
 
 function tierLabelForKey(key: string): string | null {
@@ -321,11 +350,12 @@ function parseTierValue(value: unknown): TierHit[] {
   if (Array.isArray(value)) {
     return value.flatMap((item) => {
       if (!isRecord(item)) return [];
-      const count = firstNumber(item, ["count", "hits", "hitCount", "wins", "winningUnits", "value"]);
+      const count = firstNumber(item, ["count", "hits", "hitCount", "wins", "winningUnits", "value", "lines"]);
       if (count === null) return [];
       const tier = firstNumber(item, ["tier", "division", "prize"]);
       const label = firstString(item, ["label", "name", "way"]) ?? (tier !== null ? divisionName(tier) : null);
-      return label ? [{ label: presentLabel(label), count }] : [];
+      const drawWins = firstNumber(item, ["drawWins", "draws", "drawCount"]);
+      return label ? [{ label: presentLabel(label), count, drawWins, rate: null }] : [];
     });
   }
   if (!isRecord(value)) return [];
@@ -333,31 +363,44 @@ function parseTierValue(value: unknown): TierHit[] {
     const count = typeof raw === "number" && Number.isFinite(raw)
       ? raw
       : isRecord(raw)
-        ? firstNumber(raw, ["count", "hits", "wins", "value"])
+        ? firstNumber(raw, ["count", "hits", "wins", "value", "lines"])
         : null;
     if (count === null) return [];
     const numeric = Number(key);
     const label = Number.isInteger(numeric) && numeric >= 1 && numeric <= 7
       ? divisionName(numeric)
       : presentLabel(key);
-    return [{ label, count }];
+    const drawWins = isRecord(raw) ? firstNumber(raw, ["drawWins", "draws", "drawCount"]) : null;
+    return [{ label, count, drawWins, rate: null }];
   });
 }
 
 function tiersFrom(summary: Record<string, unknown>): TierHit[] {
-  for (const key of ["tierHits", "tiers", "winWays", "hits", "divisions", "prizeHits", "hitSummary", "winsByTier"]) {
-    const node = summary[key];
-    if (isRecord(node) && (isRecord(node.tierCounts) || Array.isArray(node.tierCounts))) {
-      const nested = parseTierValue(node.tierCounts);
-      if (nested.length > 0) return mergeTiers(nested);
+  const winWays = summary.winWays;
+  if (isRecord(winWays)) {
+    const counts = parseTierValue(winWays.tierCounts ?? winWays);
+    const drawWins = parseTierValue(winWays.drawsWithTier ?? {});
+    if (counts.length > 0 || drawWins.length > 0) {
+      const drawMap = new Map(drawWins.map((tier) => [tier.label, tier.count]));
+      const countMap = new Map(counts.map((tier) => [tier.label, tier.count]));
+      const labels = new Set([...countMap.keys(), ...drawMap.keys()]);
+      return mergeTiers([...labels].map((label) => ({
+        label,
+        count: countMap.get(label) ?? 0,
+        drawWins: drawMap.has(label) ? (drawMap.get(label) ?? 0) : null,
+        rate: null,
+      })));
     }
-    const hits = parseTierValue(node);
+  }
+
+  for (const key of ["tierHits", "tiers", "hits", "divisions", "prizeHits", "hitSummary", "winsByTier"]) {
+    const hits = parseTierValue(summary[key]);
     if (hits.length > 0) return mergeTiers(hits);
   }
   const direct = Object.entries(summary).flatMap(([key, raw]) => {
     if (typeof raw !== "number" || !Number.isFinite(raw)) return [];
     const label = tierLabelForKey(key);
-    return label ? [{ label, count: raw }] : [];
+    return label ? [{ label, count: raw, drawWins: null, rate: null }] : [];
   });
   return mergeTiers(direct);
 }
@@ -404,22 +447,28 @@ function curveStats(points: readonly EquityPoint[]): MoneyStats {
       break;
     }
   }
+  const netPnlHkd = netSeen ? net : ending;
+  const totalStakeHkd = stakeSeen ? totalStake : null;
   return {
-    netPnlHkd: netSeen ? net : ending,
-    totalStakeHkd: stakeSeen ? totalStake : null,
+    netPnlHkd,
+    totalStakeHkd,
     totalPayoutHkd: payoutSeen ? totalPayout : null,
     endingEquityHkd: ending,
+    roi: netPnlHkd !== null && totalStakeHkd && totalStakeHkd > 0 ? netPnlHkd / totalStakeHkd : null,
+    drawCount: points.length > 0 ? points.length : null,
     source: "curve",
   };
 }
 
 function applySummary(stats: MoneyStats, summary: unknown): { stats: MoneyStats; tiers: TierHit[] } {
-  if (!isRecord(summary)) return { stats, tiers: [] };
+  if (!isRecord(summary)) return { stats, tiers: completePrizeTiers([], stats.drawCount) };
   const next: MoneyStats = { ...stats };
   const net = firstNumber(summary, ["netPnlHkd", "netPnl", "totalPnlHkd", "totalPnl", "pnlHkd", "profitHkd", "profit"]);
   const stake = firstNumber(summary, ["totalStakeHkd", "totalStake", "stakeHkd", "stakedHkd"]);
   const payout = firstNumber(summary, ["totalPayoutHkd", "totalPayout", "payoutHkd", "returnedHkd"]);
   const ending = firstNumber(summary, ["finalEquityHkd", "endingEquityHkd", "endingEquity", "equityHkd", "finalEquity"]);
+  const draws = firstNumber(summary, ["draws", "drawCount"]);
+  const roi = firstNumber(summary, ["roi", "roiPct", "pnlPct", "returnRatio"]);
   let used = false;
   if (net !== null) {
     next.netPnlHkd = net;
@@ -437,8 +486,19 @@ function applySummary(stats: MoneyStats, summary: unknown): { stats: MoneyStats;
     next.endingEquityHkd = ending;
     used = true;
   }
+  if (draws !== null && draws > 0) {
+    next.drawCount = draws;
+    used = true;
+  }
+  if (roi !== null) {
+    // Accept either a fraction (-0.72) or a percent-like magnitude (-72).
+    next.roi = Math.abs(roi) > 1.5 ? roi / 100 : roi;
+    used = true;
+  } else if (next.netPnlHkd !== null && next.totalStakeHkd && next.totalStakeHkd > 0) {
+    next.roi = next.netPnlHkd / next.totalStakeHkd;
+  }
   if (used) next.source = "summary";
-  return { stats: next, tiers: tiersFrom(summary) };
+  return { stats: next, tiers: completePrizeTiers(tiersFrom(summary), next.drawCount) };
 }
 
 function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>): NormalizedBacktest | null {
