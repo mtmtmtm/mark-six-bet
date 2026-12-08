@@ -1,0 +1,52 @@
+import { parseBacktest, parseRecommend } from "@/lib/dashboard/parse";
+import type { LoadState, NormalizedBacktest, NormalizedRecommend } from "@/lib/dashboard/types";
+
+/**
+ * Portfolio routes are implemented separately and may be missing from this checkout.
+ *
+ * GET /api/portfolios/recommend?budget=70
+ *   { upcoming, strategies: [{ id, label, budgetHkd, ticketPlan, combinations,
+ *     estimatedProbabilities, rationale, numbers }] }
+ *
+ * GET /api/portfolios/backtest?budget=70
+ *   { strategies: [{ id, equityCurve: [{ drawId, drawDate, stake, payout, pnl, equity }], summary }] }
+ */
+async function fetchJson(
+  path: string,
+  signal: AbortSignal,
+): Promise<{ ok: true; body: unknown } | { ok: false; code: number | "network" | "shape" } | null> {
+  try {
+    const response = await fetch(path, { signal, cache: "no-store" });
+    if (!response.ok) return { ok: false, code: response.status };
+    try {
+      return { ok: true, body: await response.json() };
+    } catch {
+      return { ok: false, code: "shape" };
+    }
+  } catch {
+    if (signal.aborted) return null;
+    return { ok: false, code: "network" };
+  }
+}
+
+function toLoad<T>(result: { ok: true; body: unknown } | { ok: false; code: number | "network" | "shape" }, parse: (value: unknown) => T | null): LoadState<T> {
+  if (!result.ok) return { status: "error", code: result.code };
+  const data = parse(result.body);
+  if (data === null) return { status: "error", code: "shape" };
+  return { status: "ready", data };
+}
+
+export async function loadPortfolios(
+  budget: number,
+  signal: AbortSignal,
+): Promise<{ recommend: LoadState<NormalizedRecommend>; backtest: LoadState<NormalizedBacktest[]> } | null> {
+  const [recommendRaw, backtestRaw] = await Promise.all([
+    fetchJson(`/api/portfolios/recommend?budget=${budget}`, signal),
+    fetchJson(`/api/portfolios/backtest?budget=${budget}`, signal),
+  ]);
+  if (signal.aborted || recommendRaw === null || backtestRaw === null) return null;
+  return {
+    recommend: toLoad(recommendRaw, parseRecommend),
+    backtest: toLoad(backtestRaw, parseBacktest),
+  };
+}

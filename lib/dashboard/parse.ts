@@ -1,0 +1,522 @@
+import type { ScheduledDraw } from "@/lib/mark-six/types";
+import { presentLabel } from "@/lib/dashboard/format";
+import type {
+  BallGroup,
+  EquityPoint,
+  HotColdView,
+  MoneyStats,
+  NormalizedBacktest,
+  NormalizedRecommend,
+  NormalizedStrategy,
+  NumberCount,
+  PrizeView,
+  ProbabilityItem,
+  ScheduleResponse,
+  StakeSlice,
+  TierHit,
+  Tone,
+} from "@/lib/dashboard/types";
+
+const TONE_RANK: Record<Tone, number> = { jackpot: 0, any: 1, even: 2, other: 3 };
+const MAX_BALL_GROUPS = 8;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isBall(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 49;
+}
+
+function firstString(record: Record<string, unknown>, keys: readonly string[]): string | null {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+function firstNumber(record: Record<string, unknown>, keys: readonly string[]): number | null {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  }
+  return null;
+}
+
+function firstArray(record: Record<string, unknown>, keys: readonly string[]): unknown[] | null {
+  for (const key of keys) {
+    const value = record[key];
+    if (Array.isArray(value)) return value;
+  }
+  return null;
+}
+
+function unwrap(value: unknown, arrayKey: string): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+  if (Array.isArray(value[arrayKey])) return value;
+  for (const key of ["data", "result", "payload"]) {
+    const nested = value[key];
+    if (isRecord(nested) && Array.isArray(nested[arrayKey])) return nested;
+  }
+  return null;
+}
+
+function toneFor(id: string, label: string): Tone {
+  const text = `${id} ${label}`.toLowerCase();
+  if (/jackpot|first[- ]?prize|1st|頭獎/.test(text)) return "jackpot";
+  if (/break|even|breakeven|打和/.test(text)) return "even";
+  if (/\bany\b|coverage|7th/.test(text)) return "any";
+  return "other";
+}
+
+function formatChance(value: number): string {
+  const abs = Math.abs(value);
+  if (abs > 0 && abs < 1) {
+    const percent = value * 100;
+    const digits = Math.abs(percent) >= 1 ? 1 : 2;
+    return `${percent.toFixed(digits)}%`;
+  }
+  if (abs >= 1 && abs <= 100) return `${Number(value.toFixed(2))}%`;
+  return value.toLocaleString("en-HK", { maximumFractionDigits: 2 });
+}
+
+function formatProbValue(value: unknown): string | null {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return formatChance(value);
+  if (!isRecord(value)) return null;
+  const text = firstString(value, ["odds", "display", "text", "description"]);
+  if (text) return text;
+  const numeric = firstNumber(value, ["probability", "p", "chance", "value"]);
+  return numeric === null ? null : formatChance(numeric);
+}
+
+function ballsFrom(value: unknown): number[] {
+  if (!Array.isArray(value) || !value.every(isBall)) return [];
+  return value;
+}
+
+function groupsFromValue(value: unknown, fallbackLabel: string | null): BallGroup[] {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return [];
+    if (value.every(isBall)) return [{ label: fallbackLabel, balls: value }];
+    return value.flatMap((item, index) => groupsFromValue(item, fallbackLabel ?? `Line ${index + 1}`));
+  }
+  if (!isRecord(value)) return [];
+
+  const bankers = ballsFrom(value.bankers ?? value.banker);
+  const legs = ballsFrom(value.legs ?? value.leg);
+  const numbers = ballsFrom(value.numbers ?? value.balls ?? value.selections ?? value.line);
+  const groups: BallGroup[] = [];
+  if (bankers.length > 0) groups.push({ label: "Bankers", balls: bankers });
+  if (legs.length > 0) groups.push({ label: "Legs", balls: legs });
+  if (bankers.length === 0 && legs.length === 0 && numbers.length > 0) {
+    groups.push({
+      label: firstString(value, ["label", "name", "title"]) ?? fallbackLabel,
+      balls: numbers,
+    });
+  }
+  if (groups.length > 0) return groups;
+
+  const nested = firstArray(value, ["tickets", "lines", "entries", "combinations", "numbers"]);
+  return nested ? groupsFromValue(nested, fallbackLabel) : [];
+}
+
+function describePlan(value: unknown): string | null {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (Array.isArray(value)) {
+    const text = value.find((item): item is string => typeof item === "string" && item.trim().length > 0);
+    return text?.trim() ?? null;
+  }
+  if (!isRecord(value)) return null;
+  const direct = firstString(value, ["description", "summary", "text", "detail", "plan", "title", "name"]);
+  if (direct) return direct;
+  const kind = firstString(value, ["entryKind", "kind", "type"]);
+  const unit = firstNumber(value, ["unitStakeHkd", "unitStake"]);
+  if (kind && unit !== null) return `${presentLabel(kind)} at HK$${unit.toLocaleString("en-HK")} per line`;
+  if (kind) return presentLabel(kind);
+  return null;
+}
+
+function stakesFromNode(value: unknown, fallback: string): StakeSlice[] {
+  if (!isRecord(value)) return [];
+  const allocation = value.allocation;
+  if (isRecord(allocation)) {
+    const slices = Object.entries(allocation).flatMap(([key, raw]) => {
+      if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return [];
+      return [{ label: presentLabel(key), stakeHkd: raw }];
+    });
+    if (slices.length > 0) return slices;
+  }
+  const nested = firstArray(value, ["tickets", "lines", "entries", "stakes", "allocation"]);
+  if (nested) return nested.flatMap((item, index) => stakesFromNode(item, `Ticket ${index + 1}`));
+  const stake = firstNumber(value, ["stakeHkd", "stake", "allocationHkd", "amountHkd"]);
+  if (stake === null || stake <= 0) return [];
+  const label = firstString(value, ["label", "name", "title", "kind", "entryKind", "type"]) ?? fallback;
+  return [{ label: presentLabel(label), stakeHkd: stake }];
+}
+
+function stakesFrom(value: unknown): StakeSlice[] {
+  if (Array.isArray(value)) return value.flatMap((item, index) => stakesFromNode(item, `Ticket ${index + 1}`));
+  return stakesFromNode(value, "This plan");
+}
+
+function probabilitiesFrom(value: unknown): ProbabilityItem[] {
+  if (typeof value === "string" && value.trim()) return [{ label: "Chance", display: value.trim() }];
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      if (typeof item === "string" && item.trim()) return [{ label: "Chance", display: item.trim() }];
+      if (!isRecord(item)) return [];
+      const label = firstString(item, ["label", "name", "event", "tier"]) ?? "Chance";
+      const display = formatProbValue(item.value ?? item.probability ?? item.p ?? item.chance ?? item.odds ?? item.display);
+      return display ? [{ label: presentLabel(label), display }] : [];
+    });
+  }
+  if (!isRecord(value)) return [];
+  return Object.entries(value).flatMap(([key, raw]) => {
+    const display = formatProbValue(raw);
+    return display ? [{ label: presentLabel(key), display }] : [];
+  });
+}
+
+function rationaleFrom(record: Record<string, unknown>): string | null {
+  const direct = firstString(record, ["rationale", "reason", "explanation", "summary"]);
+  if (direct) return direct;
+  if (Array.isArray(record.rationale)) {
+    const parts = record.rationale.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+    if (parts.length > 0) return parts.map((part) => part.trim()).join(" ");
+  }
+  if (isRecord(record.rationale)) return firstString(record.rationale, ["text", "summary", "description"]);
+  return null;
+}
+
+function combinationCountFrom(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
+  if (Array.isArray(value)) {
+    if (value.every(isBall)) return value.length > 0 ? 1 : 0;
+    if (value.every((item) => Array.isArray(item))) return value.length;
+  }
+  if (isRecord(value)) {
+    const count = firstNumber(value, ["count", "combinations", "lines", "lineCount", "combinationCount"]);
+    if (count !== null) return count;
+  }
+  return null;
+}
+
+function uniqueId(raw: string, seen: Set<string>, index: number): string {
+  const base = raw.trim() || `plan-${index + 1}`;
+  if (!seen.has(base)) {
+    seen.add(base);
+    return base;
+  }
+  const next = `${base}-${index + 1}`;
+  seen.add(next);
+  return next;
+}
+
+function drawLabelFrom(value: unknown): string | null {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (!isRecord(value)) return null;
+  return firstString(value, ["drawNo", "label", "drawId", "id"]);
+}
+
+function parseStrategy(value: unknown, index: number, seen: Set<string>): NormalizedStrategy | null {
+  if (!isRecord(value)) return null;
+  const id = uniqueId(firstString(value, ["id", "key", "code"]) ?? "", seen, index);
+  const label = presentLabel(firstString(value, ["label", "name", "title"]) ?? id);
+  const planText = describePlan(value.ticketPlan);
+  const rationale = rationaleFrom(value);
+  const fromPlan = groupsFromValue(value.ticketPlan, null);
+  const fromCombinations = groupsFromValue(value.combinations, null);
+  const fromNumbers = groupsFromValue(value.numbers, null);
+  const allGroups = fromPlan.length > 0 ? fromPlan : fromCombinations.length > 0 ? fromCombinations : fromNumbers;
+  const combinationCount = combinationCountFrom(value.combinations) ?? combinationCountFrom(value.ticketPlan);
+  return {
+    id,
+    label,
+    tone: toneFor(id, label),
+    budgetHkd: firstNumber(value, ["budgetHkd", "budget", "stakeHkd"]),
+    rationale,
+    planText: planText && planText !== rationale ? planText : null,
+    groups: allGroups.slice(0, MAX_BALL_GROUPS),
+    stakes: stakesFrom(value.ticketPlan),
+    probabilities: probabilitiesFrom(value.estimatedProbabilities ?? value.probabilities),
+    combinationCount,
+    hiddenGroupCount: Math.max(0, allGroups.length - MAX_BALL_GROUPS),
+  };
+}
+
+export function parseRecommend(value: unknown): NormalizedRecommend | null {
+  const payload = unwrap(value, "strategies");
+  if (!payload) return null;
+  const seen = new Set<string>();
+  const strategies = (payload.strategies as unknown[]).flatMap((item, index) => {
+    const strategy = parseStrategy(item, index, seen);
+    return strategy ? [strategy] : [];
+  });
+  strategies.sort((left, right) => TONE_RANK[left.tone] - TONE_RANK[right.tone]);
+  return { drawLabel: drawLabelFrom(payload.upcoming), strategies };
+}
+
+function divisionName(tier: number): string {
+  const names = ["", "1st prize", "2nd prize", "3rd prize", "4th prize", "5th prize", "6th prize", "7th prize"];
+  return names[tier] ?? `Division ${tier}`;
+}
+
+function tierOrder(label: string): number {
+  const match = /^(\d+)/.exec(label);
+  return match ? Number(match[1]) : 99;
+}
+
+function mergeTiers(hits: readonly TierHit[]): TierHit[] {
+  const totals = new Map<string, number>();
+  for (const hit of hits) totals.set(hit.label, (totals.get(hit.label) ?? 0) + hit.count);
+  return [...totals.entries()]
+    .map(([label, count]) => ({ label, count }))
+    .sort((left, right) => tierOrder(left.label) - tierOrder(right.label) || left.label.localeCompare(right.label));
+}
+
+function tierLabelForKey(key: string): string | null {
+  const prefixed = /(?:tier|division|prize)[-_\s]?([1-7])$/i.exec(key);
+  if (prefixed?.[1]) return divisionName(Number(prefixed[1]));
+  if (/^[1-7]$/.test(key)) return divisionName(Number(key));
+  return null;
+}
+
+function parseTierValue(value: unknown): TierHit[] {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      if (!isRecord(item)) return [];
+      const count = firstNumber(item, ["count", "hits", "hitCount", "wins", "winningUnits", "value"]);
+      if (count === null) return [];
+      const tier = firstNumber(item, ["tier", "division", "prize"]);
+      const label = firstString(item, ["label", "name", "way"]) ?? (tier !== null ? divisionName(tier) : null);
+      return label ? [{ label: presentLabel(label), count }] : [];
+    });
+  }
+  if (!isRecord(value)) return [];
+  return Object.entries(value).flatMap(([key, raw]) => {
+    const count = typeof raw === "number" && Number.isFinite(raw)
+      ? raw
+      : isRecord(raw)
+        ? firstNumber(raw, ["count", "hits", "wins", "value"])
+        : null;
+    if (count === null) return [];
+    const numeric = Number(key);
+    const label = Number.isInteger(numeric) && numeric >= 1 && numeric <= 7
+      ? divisionName(numeric)
+      : presentLabel(key);
+    return [{ label, count }];
+  });
+}
+
+function tiersFrom(summary: Record<string, unknown>): TierHit[] {
+  for (const key of ["tierHits", "tiers", "winWays", "hits", "divisions", "prizeHits", "hitSummary", "winsByTier"]) {
+    const hits = parseTierValue(summary[key]);
+    if (hits.length > 0) return mergeTiers(hits);
+  }
+  const direct = Object.entries(summary).flatMap(([key, raw]) => {
+    if (typeof raw !== "number" || !Number.isFinite(raw)) return [];
+    const label = tierLabelForKey(key);
+    return label ? [{ label, count: raw }] : [];
+  });
+  return mergeTiers(direct);
+}
+
+function parsePoint(value: unknown, index: number): EquityPoint | null {
+  if (!isRecord(value)) return null;
+  const drawDate = firstString(value, ["drawDate", "date"]) ?? "";
+  const drawId = firstString(value, ["drawId", "id", "draw"]) ?? (drawDate ? `${drawDate}-${index}` : "");
+  const equity = firstNumber(value, ["equity", "equityHkd", "bankroll", "balance"]);
+  const stake = firstNumber(value, ["stake", "stakeHkd"]);
+  const payout = firstNumber(value, ["payout", "payoutHkd"]);
+  const pnl = firstNumber(value, ["pnl", "pnlHkd", "profit", "profitHkd"]);
+  if (!drawId && !drawDate) return null;
+  if (equity === null && stake === null && payout === null && pnl === null) return null;
+  return { drawId: drawId || `point-${index}`, drawDate, stake, payout, pnl, equity };
+}
+
+function curveStats(points: readonly EquityPoint[]): MoneyStats {
+  let totalStake = 0;
+  let totalPayout = 0;
+  let net = 0;
+  let stakeSeen = false;
+  let payoutSeen = false;
+  let netSeen = false;
+  for (const point of points) {
+    if (point.stake !== null) {
+      totalStake += point.stake;
+      stakeSeen = true;
+    }
+    if (point.payout !== null) {
+      totalPayout += point.payout;
+      payoutSeen = true;
+    }
+    if (point.pnl !== null) {
+      net += point.pnl;
+      netSeen = true;
+    }
+  }
+  let ending: number | null = null;
+  for (let index = points.length - 1; index >= 0; index -= 1) {
+    const equity = points[index]?.equity;
+    if (equity !== null && equity !== undefined) {
+      ending = equity;
+      break;
+    }
+  }
+  return {
+    netPnlHkd: netSeen ? net : ending,
+    totalStakeHkd: stakeSeen ? totalStake : null,
+    totalPayoutHkd: payoutSeen ? totalPayout : null,
+    endingEquityHkd: ending,
+    source: "curve",
+  };
+}
+
+function applySummary(stats: MoneyStats, summary: unknown): { stats: MoneyStats; tiers: TierHit[] } {
+  if (!isRecord(summary)) return { stats, tiers: [] };
+  const next: MoneyStats = { ...stats };
+  const net = firstNumber(summary, ["netPnlHkd", "netPnl", "totalPnlHkd", "totalPnl", "pnlHkd", "profitHkd", "profit"]);
+  const stake = firstNumber(summary, ["totalStakeHkd", "totalStake", "stakeHkd", "stakedHkd"]);
+  const payout = firstNumber(summary, ["totalPayoutHkd", "totalPayout", "payoutHkd", "returnedHkd"]);
+  const ending = firstNumber(summary, ["finalEquityHkd", "endingEquityHkd", "endingEquity", "equityHkd", "finalEquity"]);
+  let used = false;
+  if (net !== null) {
+    next.netPnlHkd = net;
+    used = true;
+  }
+  if (stake !== null) {
+    next.totalStakeHkd = stake;
+    used = true;
+  }
+  if (payout !== null) {
+    next.totalPayoutHkd = payout;
+    used = true;
+  }
+  if (ending !== null) {
+    next.endingEquityHkd = ending;
+    used = true;
+  }
+  if (used) next.source = "summary";
+  return { stats: next, tiers: tiersFrom(summary) };
+}
+
+function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>): NormalizedBacktest | null {
+  if (!isRecord(value)) return null;
+  const curve = value.equityCurve ?? value.curve ?? value.points;
+  if (!Array.isArray(curve) && !isRecord(value.summary)) return null;
+  const id = uniqueId(firstString(value, ["id", "key", "code"]) ?? "", seen, index);
+  const label = presentLabel(firstString(value, ["label", "name", "title"]) ?? id);
+  const points = (Array.isArray(curve) ? curve : [])
+    .flatMap((item, pointIndex) => {
+      const point = parsePoint(item, pointIndex);
+      return point ? [point] : [];
+    })
+    .sort((left, right) => left.drawDate.localeCompare(right.drawDate) || left.drawId.localeCompare(right.drawId));
+  const applied = applySummary(curveStats(points), value.summary);
+  let payoutDraws = 0;
+  let payoutKnown = false;
+  for (const point of points) {
+    if (point.payout === null) continue;
+    payoutKnown = true;
+    if (point.payout > 0) payoutDraws += 1;
+  }
+  return {
+    id,
+    label,
+    tone: toneFor(id, label),
+    points,
+    stats: applied.stats,
+    tiers: applied.tiers,
+    payoutDraws,
+    payoutKnown,
+  };
+}
+
+export function parseBacktest(value: unknown): NormalizedBacktest[] | null {
+  const payload = unwrap(value, "strategies");
+  if (!payload) return null;
+  const seen = new Set<string>();
+  const strategies = (payload.strategies as unknown[]).flatMap((item, index) => {
+    const strategy = parseBacktestStrategy(item, index, seen);
+    return strategy ? [strategy] : [];
+  });
+  strategies.sort((left, right) => TONE_RANK[left.tone] - TONE_RANK[right.tone]);
+  return strategies;
+}
+
+function parseCount(value: unknown): NumberCount | null {
+  if (!isRecord(value) || !isBall(value.number)) return null;
+  const count = firstNumber(value, ["count"]);
+  if (count === null) return null;
+  return { number: value.number, count };
+}
+
+export function parseHotCold(value: unknown): HotColdView | null {
+  if (!isRecord(value) || !Array.isArray(value.hot) || !Array.isArray(value.cold)) return null;
+  const window = firstNumber(value, ["window"]);
+  const drawCount = firstNumber(value, ["drawCount"]);
+  if (window === null || drawCount === null) return null;
+  return {
+    window,
+    drawCount,
+    includeSpecial: value.includeSpecial === true,
+    hot: value.hot.flatMap((item) => {
+      const count = parseCount(item);
+      return count ? [count] : [];
+    }),
+    cold: value.cold.flatMap((item) => {
+      const count = parseCount(item);
+      return count ? [count] : [];
+    }),
+  };
+}
+
+export function parsePrize(value: unknown): PrizeView | null {
+  if (!isRecord(value) || !("amountHkd" in value || "basis" in value)) return null;
+  return {
+    drawId: typeof value.drawId === "string" ? value.drawId : null,
+    drawNo: typeof value.drawNo === "string" ? value.drawNo : null,
+    drawAt: typeof value.drawAt === "string" ? value.drawAt : null,
+    amountHkd: typeof value.amountHkd === "number" ? value.amountHkd : null,
+    jackpotHkd: typeof value.jackpotHkd === "number" ? value.jackpotHkd : null,
+    currency: typeof value.currency === "string" ? value.currency : "HKD",
+    basis: typeof value.basis === "string" ? value.basis : "unavailable",
+  };
+}
+
+function parseScheduledDraw(value: unknown): ScheduledDraw | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== "string" || typeof value.drawNo !== "string" || typeof value.drawAt !== "string") return null;
+  const drawTimeSource = value.drawTimeSource === "published" || value.drawTimeSource === "usual-time"
+    ? value.drawTimeSource
+    : "published";
+  return {
+    id: value.id,
+    drawNo: value.drawNo,
+    drawDate: typeof value.drawDate === "string" ? value.drawDate : value.drawAt.slice(0, 10),
+    isSnowball: value.isSnowball === true,
+    snowballCode: typeof value.snowballCode === "string" ? value.snowballCode : null,
+    snowballName: typeof value.snowballName === "string" ? value.snowballName : null,
+    drawAt: value.drawAt,
+    drawTimeSource,
+    salesCloseAt: typeof value.salesCloseAt === "string" ? value.salesCloseAt : null,
+    estimatedFirstPrizeHkd: typeof value.estimatedFirstPrizeHkd === "number" ? value.estimatedFirstPrizeHkd : null,
+    jackpotHkd: typeof value.jackpotHkd === "number" ? value.jackpotHkd : null,
+  };
+}
+
+export function parseSchedule(value: unknown): ScheduleResponse | null {
+  if (!isRecord(value) || !Array.isArray(value.schedule)) return null;
+  return {
+    schedule: value.schedule.flatMap((item) => {
+      const draw = parseScheduledDraw(item);
+      return draw ? [draw] : [];
+    }),
+    timeZone: typeof value.timeZone === "string" ? value.timeZone : "Asia/Hong_Kong",
+    lastScrapeAt: typeof value.lastScrapeAt === "string" ? value.lastScrapeAt : "",
+  };
+}
