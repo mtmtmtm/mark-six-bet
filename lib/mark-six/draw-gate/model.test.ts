@@ -98,7 +98,7 @@ describe("draw gate", () => {
     assert.equal(gate.inputs.expectedFirstPrizeUnitDividendHkd, 0);
   });
 
-  it("uses the share-adjusted dividend in upcoming strategy recommendations", () => {
+  it("attaches the share-adjusted draw gate to upcoming recommendations", () => {
     const scheduled: ScheduledDraw = {
       ...snowball, id: id(11), drawNo: id(11), drawDate: date(11), drawAt: `${date(11)}T21:30:00+08:00`,
       drawTimeSource: "published", salesCloseAt: null, estimatedFirstPrizeHkd: 100_000_000,
@@ -107,10 +107,15 @@ describe("draw gate", () => {
     const result = recommend({
       meta: { lastScrapeAt: date(10), source: "test" }, schedule: [scheduled], draws: mixedHistory().reverse(),
     }, 40, 100, Date.parse(date(10)));
-    const gate = result.upcomingDraw!.gate;
+    const gate = result.upcomingDraw?.gate;
+    assert.ok(gate);
     assert.equal(gate.action, "small");
-    assert.equal(result.prizeAssumptions.unitPrizeHkd[1], gate.inputs.expectedFirstPrizeUnitDividendHkd);
-    for (const strategy of result.strategies) assert.equal(strategy.expectedReturnRatio, gate.expectedReturnRatio);
+    assert.ok(gate.expectedReturnRatio > 0);
+    assert.equal(result.prizeAssumptions.unitPrizeHkd[1], 100_000_000);
+    assert.ok(result.prizeAssumptions.firstPrizeSharing);
+    for (const strategy of result.strategies) {
+      assert.ok(strategy.expectedReturnRatio <= strategy.expectedReturnRatioNoSharing);
+    }
   });
 });
 

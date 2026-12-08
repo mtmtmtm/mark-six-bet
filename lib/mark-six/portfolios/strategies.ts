@@ -1,7 +1,8 @@
 import { BALL_COUNT, FULL_UNIT_HKD, LINE_SIZE, PARTIAL_UNIT_HKD, type EntryKind } from "../rules";
 import { hotToCold } from "../analysis/frequency";
 import { choose } from "./combinatorics";
-import { balancedOrder, byRank, dealIntoGroups, unpopularOrder } from "./numbers";
+import { PRIOR_CROWD_MODEL, relativeDemand, type CrowdModel } from "./crowd";
+import { balancedOrder, byRank, dealIntoGroups, lowCrowdOrder } from "./numbers";
 import { DEFAULT_PRIZE_TABLE, evaluatePortfolio } from "./probability";
 import type { PortfolioProbabilities, PrizeTable, StrategyId, Ticket } from "./types";
 
@@ -15,7 +16,7 @@ export const STRATEGIES: Record<StrategyId, { label: string; objective: string; 
   jackpot: {
     label: "Maximize 1st prize",
     objective: "Maximize P(1st prize) by buying as many distinct six-number lines as the budget allows.",
-    structure: "HK$5 partial-unit banker entries (no duplicate lines) built from the least popular balls to reduce jackpot-sharing risk.",
+    structure: "HK$5 partial-unit banker entries (no duplicate lines) whose lines have the lowest modelled crowd demand, so a win would be shared with fewer players. Odds are unchanged.",
   },
   anyPrize: {
     label: "Maximize any prize",
@@ -53,15 +54,25 @@ function bankerIndexSets(count: number): number[][] {
   return chosen;
 }
 
-export function jackpotTickets(budgetHkd: number, counts: readonly number[]): Ticket[] {
+/**
+ * HK$5 banker entries with up to 44 legs. Bankers come from the low-crowd ball
+ * order (index sets overlapping in ≤ 3 balls, so no line repeats); each
+ * ticket's legs are the balls whose line (bankers + leg) has the lowest crowd
+ * demand. Hot/cold frequency is not used: it is not a proven crowd signal.
+ */
+export function jackpotTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROWD_MODEL): Ticket[] {
   const lines = Math.floor(budgetHkd / PARTIAL_UNIT_HKD);
   if (lines < 2) return [];
   const ticketCount = Math.ceil(lines / MAX_LEGS_WITH_FIVE_BANKERS);
-  const order = unpopularOrder(counts);
+  const order = lowCrowdOrder(crowd);
   return bankerIndexSets(ticketCount).map((indices, ticketIndex) => {
     const legCount = Math.floor(lines / ticketCount) + (ticketIndex < lines % ticketCount ? 1 : 0);
     const bankers = indices.map((index) => order[index]);
-    const legs = order.filter((ball) => !bankers.includes(ball)).slice(0, legCount);
+    const demand = new Map(order.map((ball) => [ball, relativeDemand(crowd, [...bankers, ball])]));
+    const legs = order
+      .filter((ball) => !bankers.includes(ball))
+      .sort((left, right) => demand.get(left)! - demand.get(right)! || right - left)
+      .slice(0, legCount);
     return { kind: "banker", bankers: sortBalls(bankers), legs: sortBalls(legs), lineStakeHkd: PARTIAL_UNIT_HKD };
   });
 }
@@ -193,8 +204,18 @@ function sortBalls(balls: number[]): number[] {
   return [...balls].sort((left, right) => left - right);
 }
 
-export function buildPortfolio(id: StrategyId, budgetHkd: number, counts: readonly number[]): Ticket[] {
-  if (id === "jackpot") return jackpotTickets(budgetHkd, counts);
+/**
+ * Builds a strategy's tickets. `counts` (recent main-number frequencies) only
+ * spread ball choice for the coverage strategies; fixed 4th–7th prizes do not
+ * depend on how popular a line is. The jackpot strategy uses the crowd model.
+ */
+export function buildPortfolio(
+  id: StrategyId,
+  budgetHkd: number,
+  counts: readonly number[],
+  crowd: CrowdModel = PRIOR_CROWD_MODEL,
+): Ticket[] {
+  if (id === "jackpot") return jackpotTickets(budgetHkd, crowd);
   if (id === "anyPrize") return anyPrizeTickets(budgetHkd, counts);
   return breakevenTickets(budgetHkd, counts);
 }
