@@ -127,13 +127,22 @@ function describePlan(value: unknown): string | null {
   if (typeof value === "string" && value.trim()) return value.trim();
   if (Array.isArray(value)) {
     const text = value.find((item): item is string => typeof item === "string" && item.trim().length > 0);
-    return text?.trim() ?? null;
+    if (text) return text.trim();
+    const labels = value.flatMap((item) => {
+      if (!isRecord(item)) return [];
+      const label = firstString(item, ["label", "name", "title", "description"]);
+      return label ? [label] : [];
+    });
+    if (labels.length === 0) return null;
+    if (labels.length === 1) return labels[0] ?? null;
+    const unique = [...new Set(labels)];
+    return unique.length === 1 ? `${labels.length}× ${unique[0]}` : `${labels.length} tickets`;
   }
   if (!isRecord(value)) return null;
-  const direct = firstString(value, ["description", "summary", "text", "detail", "plan", "title", "name"]);
+  const direct = firstString(value, ["description", "summary", "text", "detail", "plan", "title", "name", "label"]);
   if (direct) return direct;
   const kind = firstString(value, ["entryKind", "kind", "type"]);
-  const unit = firstNumber(value, ["unitStakeHkd", "unitStake"]);
+  const unit = firstNumber(value, ["unitStakeHkd", "unitStake", "lineStakeHkd"]);
   if (kind && unit !== null) return `${presentLabel(kind)} at HK$${unit.toLocaleString("en-HK")} per line`;
   if (kind) return presentLabel(kind);
   return null;
@@ -151,7 +160,7 @@ function stakesFromNode(value: unknown, fallback: string): StakeSlice[] {
   }
   const nested = firstArray(value, ["tickets", "lines", "entries", "stakes", "allocation"]);
   if (nested) return nested.flatMap((item, index) => stakesFromNode(item, `Ticket ${index + 1}`));
-  const stake = firstNumber(value, ["stakeHkd", "stake", "allocationHkd", "amountHkd"]);
+  const stake = firstNumber(value, ["stakeHkd", "stake", "allocationHkd", "amountHkd", "costHkd"]);
   if (stake === null || stake <= 0) return [];
   const label = firstString(value, ["label", "name", "title", "kind", "entryKind", "type"]) ?? fallback;
   return [{ label: presentLabel(label), stakeHkd: stake }];
@@ -161,6 +170,8 @@ function stakesFrom(value: unknown): StakeSlice[] {
   if (Array.isArray(value)) return value.flatMap((item, index) => stakesFromNode(item, `Ticket ${index + 1}`));
   return stakesFromNode(value, "This plan");
 }
+
+const PROB_SKIP_KEYS = new Set(["method", "samples", "sampleCount", "seed"]);
 
 function probabilitiesFrom(value: unknown): ProbabilityItem[] {
   if (typeof value === "string" && value.trim()) return [{ label: "Chance", display: value.trim() }];
@@ -174,7 +185,23 @@ function probabilitiesFrom(value: unknown): ProbabilityItem[] {
     });
   }
   if (!isRecord(value)) return [];
+  const preferred: ProbabilityItem[] = [];
+  for (const [key, oneInKey, label] of [
+    ["firstPrize", "firstPrizeOneIn", "1st prize"],
+    ["anyPrize", "anyPrizeOneIn", "Any prize"],
+    ["breakeven", "breakevenOneIn", "Breakeven"],
+  ] as const) {
+    const oneIn = firstNumber(value, [oneInKey]);
+    if (oneIn !== null && oneIn > 0) {
+      preferred.push({ label, display: `1 in ${oneIn.toLocaleString("en-HK")}` });
+      continue;
+    }
+    const display = formatProbValue(value[key]);
+    if (display) preferred.push({ label, display });
+  }
+  if (preferred.length > 0) return preferred;
   return Object.entries(value).flatMap(([key, raw]) => {
+    if (PROB_SKIP_KEYS.has(key) || /OneIn$/i.test(key)) return [];
     const display = formatProbValue(raw);
     return display ? [{ label: presentLabel(key), display }] : [];
   });
@@ -226,7 +253,9 @@ function parseStrategy(value: unknown, index: number, seen: Set<string>): Normal
   if (!isRecord(value)) return null;
   const id = uniqueId(firstString(value, ["id", "key", "code"]) ?? "", seen, index);
   const label = presentLabel(firstString(value, ["label", "name", "title"]) ?? id);
-  const planText = describePlan(value.ticketPlan);
+  const planText = describePlan(value.ticketPlan)
+    ?? firstString(value, ["structure", "objective", "plan"])
+    ?? null;
   const rationale = rationaleFrom(value);
   const fromPlan = groupsFromValue(value.ticketPlan, null);
   const fromCombinations = groupsFromValue(value.combinations, null);
@@ -257,7 +286,10 @@ export function parseRecommend(value: unknown): NormalizedRecommend | null {
     return strategy ? [strategy] : [];
   });
   strategies.sort((left, right) => TONE_RANK[left.tone] - TONE_RANK[right.tone]);
-  return { drawLabel: drawLabelFrom(payload.upcoming), strategies };
+  return {
+    drawLabel: drawLabelFrom(payload.upcomingDraw ?? payload.upcoming),
+    strategies,
+  };
 }
 
 function divisionName(tier: number): string {
@@ -314,7 +346,12 @@ function parseTierValue(value: unknown): TierHit[] {
 
 function tiersFrom(summary: Record<string, unknown>): TierHit[] {
   for (const key of ["tierHits", "tiers", "winWays", "hits", "divisions", "prizeHits", "hitSummary", "winsByTier"]) {
-    const hits = parseTierValue(summary[key]);
+    const node = summary[key];
+    if (isRecord(node) && (isRecord(node.tierCounts) || Array.isArray(node.tierCounts))) {
+      const nested = parseTierValue(node.tierCounts);
+      if (nested.length > 0) return mergeTiers(nested);
+    }
+    const hits = parseTierValue(node);
     if (hits.length > 0) return mergeTiers(hits);
   }
   const direct = Object.entries(summary).flatMap(([key, raw]) => {

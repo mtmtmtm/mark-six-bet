@@ -48,7 +48,14 @@ Invalid recognized query parameters return HTTP 400. Use the sync CLI to publish
 
 Import the repository as a Next.js project and use Node.js 24.x and the default install and build commands. The web app reads the committed JSON snapshot in both environments. Vercel's read-only function filesystem bundles the snapshot at build time and needs no SQLite native runtime or database credentials. To publish updated data, run `npm run sync` locally, commit `data/mark-six.json`, and redeploy. [Vercel function runtimes](https://vercel.com/docs/functions/runtimes)
 
-## Extension points
+## Dashboard
 
-- Replace the home-page stub in `app/page.tsx` with the dashboard. Server Components can import `getSnapshot` and `getUpcomingDraws` from `lib/mark-six/store.ts`. Client Components can use the HTTP routes.
-- Portfolio routes: `GET /api/portfolios` (index), `GET /api/portfolios/recommend?budget=70&window=100` (upcoming-draw tickets for `jackpot`, `anyPrize`, `breakeven`), and `GET /api/portfolios/backtest?budget=70&from=&to=&window=100` (walk-forward equity curves, summaries, win-way timelines). Budget is 10–1000 HKD. The engine lives in `lib/mark-six/portfolios/` and `lib/mark-six/pnl/`. Run `npm test` and `npm run backtest -- 70` to check it. Share domain types in `lib/mark-six/types.ts` and draw, stake, and prize-tier helpers in `lib/mark-six/rules.ts`. The helpers follow HKJC's [Types of Entry](https://special.hkjc.com/e-win/en-US/betting-info/marksix/types-of-entry/) and [Lotteries Rules](https://www.hkjc.com/english/betting/template_betting_rule_files/pdf/Lotteries_Rule_3_Eng_20260330.pdf).
+`/` is the Mark Six draw desk: upcoming draw and prize estimate, hot/cold balls, three strategy stake plans, and model equity / win-way tracking. Budget defaults to HK$70 (`/?budget=200` or the 40 / 70 / 200 presets). UI lives in `components/dashboard/` and `lib/dashboard/`.
+
+## Portfolio engine
+
+- `GET /api/portfolios` — strategy index
+- `GET /api/portfolios/recommend?budget=70&window=100` — upcoming-draw tickets for `jackpot`, `anyPrize`, `breakeven`
+- `GET /api/portfolios/backtest?budget=70&from=&to=&window=100` — walk-forward equity curves, summaries, win-way timelines
+
+Budget is HK$10–1000. Code lives in `lib/mark-six/portfolios/` and `lib/mark-six/pnl/`. Run `npm test` and `npm run backtest -- 70` to check it. Domain helpers follow HKJC's [Types of Entry](https://special.hkjc.com/e-win/en-US/betting-info/marksix/types-of-entry/) and [Lotteries Rules](https://www.hkjc.com/english/betting/template_betting_rule_files/pdf/Lotteries_Rule_3_Eng_20260330.pdf).

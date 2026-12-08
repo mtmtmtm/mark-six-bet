@@ -2,14 +2,15 @@ import { parseBacktest, parseRecommend } from "@/lib/dashboard/parse";
 import type { LoadState, NormalizedBacktest, NormalizedRecommend } from "@/lib/dashboard/types";
 
 /**
- * Portfolio routes are implemented separately and may be missing from this checkout.
+ * Portfolio routes from the math engine.
  *
  * GET /api/portfolios/recommend?budget=70
- *   { upcoming, strategies: [{ id, label, budgetHkd, ticketPlan, combinations,
- *     estimatedProbabilities, rationale, numbers }] }
+ *   { upcomingDraw, strategies: [{ id, label, budgetHkd, ticketPlan[], combinations,
+ *     numbers, estimatedProbabilities, rationale[] }] }
  *
  * GET /api/portfolios/backtest?budget=70
- *   { strategies: [{ id, equityCurve: [{ drawId, drawDate, stake, payout, pnl, equity }], summary }] }
+ *   { strategies: [{ id, equityCurve: [{ drawId, drawDate, stake, payout, pnl, equity }],
+ *     summary: { totalStake, totalPayout, netPnl, winWays: { tierCounts } } }] }
  */
 async function fetchJson(
   path: string,
