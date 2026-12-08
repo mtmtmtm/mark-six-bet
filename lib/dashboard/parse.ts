@@ -648,7 +648,7 @@ function applySummary(stats: MoneyStats, summary: unknown): { stats: MoneyStats;
   const stake = firstNumber(summary, ["totalStakeHkd", "totalStake", "stakeHkd", "stakedHkd"]);
   const payout = firstNumber(summary, ["totalPayoutHkd", "totalPayout", "payoutHkd", "returnedHkd"]);
   const ending = firstNumber(summary, ["finalEquityHkd", "endingEquityHkd", "endingEquity", "equityHkd", "finalEquity"]);
-  const draws = firstNumber(summary, ["draws", "drawCount"]);
+  const draws = firstNumber(summary, ["draws", "drawCount", "drawsPlayed"]);
   const roi = firstNumber(summary, ["roi", "roiPct", "pnlPct", "returnRatio"]);
   let used = false;
   if (net !== null) {
@@ -716,9 +716,9 @@ function parseGateSeries(value: unknown): GateSeries | null {
   }
   if (!isRecord(value)) return null;
   const points = pointsFrom(value.equityCurve ?? value.curve ?? value.points);
-  const summary = isRecord(value.summary) ? value.summary : points.length > 0 ? null : value;
+  const summary = isRecord(value.summary) ? { ...value, ...value.summary } : value;
   const applied = applySummary(curveStats(points), summary);
-  const skipped = skippedDrawsFrom(value) ?? (isRecord(value.summary) ? skippedDrawsFrom(value.summary) : null);
+  const skipped = skippedDrawsFrom(summary);
   const { stats } = applied;
   const useful = points.length > 0
     || skipped !== null
@@ -765,6 +765,23 @@ export function parseBacktest(value: unknown): NormalizedBacktest[] | null {
     const strategy = parseBacktestStrategy(item, index, seen);
     return strategy ? [strategy] : [];
   });
+
+  // Top-level drawGate.strategies[].gateFiltered when the series is not on each strategy.
+  const drawGate = isRecord(payload.drawGate) ? payload.drawGate : null;
+  if (drawGate && Array.isArray(drawGate.strategies)) {
+    const byId = new Map<string, unknown>();
+    for (const item of drawGate.strategies) {
+      if (!isRecord(item)) continue;
+      const id = firstString(item, ["id", "key", "code"]);
+      if (id) byId.set(id, item.gateFiltered ?? item.gated ?? item);
+    }
+    for (const strategy of strategies) {
+      if (strategy.gateSeries) continue;
+      const series = parseGateSeries(byId.get(strategy.id));
+      if (series) strategy.gateSeries = series;
+    }
+  }
+
   strategies.sort((left, right) => TONE_RANK[left.tone] - TONE_RANK[right.tone]);
   return strategies;
 }

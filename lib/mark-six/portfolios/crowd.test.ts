@@ -5,6 +5,7 @@ import { describe, it } from "node:test";
 import type { SixNumbers } from "../rules";
 import type { Draw, MarkSixSnapshot } from "../types";
 import {
+  CROWD_FEATURES,
   PRIOR_CROWD_MODEL,
   crowdFeatures,
   expectedFundShare,
@@ -15,9 +16,10 @@ import {
 } from "./crowd";
 import { TOTAL_LINES } from "./combinatorics";
 import { DEFAULT_PRIZE_TABLE, lineTierProbabilities, mulberry32 } from "./probability";
+import { LOW_DEMAND_BAND, createRng, hashSeed, lowDemandBand, weightedSample } from "./numbers";
 import { recommend } from "./recommend";
 import { portfolioCrowd, type FirstPrizeSharingAssumptions } from "./sharing";
-import { STRATEGY_IDS, buildPortfolio, strategyProbabilities } from "./strategies";
+import { STRATEGY_IDS, buildPortfolio, jackpotTickets, strategyProbabilities } from "./strategies";
 import { ticketLines } from "./tickets";
 
 const near = (actual: number, expected: number, tolerance: number) =>
@@ -150,26 +152,86 @@ describe("1st-prize sharing", () => {
   });
 });
 
-describe("jackpot uses the crowd model", () => {
-  const model = fitCrowdModel(syntheticDraws(300));
-  const meanDemand = (id: (typeof STRATEGY_IDS)[number], budget: number) => {
-    const lines = buildPortfolio(id, budget, flatCounts, model).flatMap(ticketLines);
-    return lines.reduce((sum, line) => sum + relativeDemand(model, line), 0) / lines.length;
-  };
+describe("soft birthday feature", () => {
+  it("stays in the crowd model as a soft (positive-weight) feature, not a hard rule", () => {
+    assert.ok(CROWD_FEATURES.includes("birthday"));
+    assert.ok(PRIOR_CROWD_MODEL.coefficients.birthday > 0);
+  });
+});
 
-  it("picks lines well below average demand and below the coverage strategies", () => {
-    for (const budget of [10, 70, 230, 1000]) {
-      const jackpot = meanDemand("jackpot", budget);
-      assert.ok(jackpot < 0.8, `jackpot demand ${jackpot} at ${budget}`);
-      assert.ok(jackpot < meanDemand("anyPrize", budget), `${budget}`);
+describe("seeded sampling helpers", () => {
+  it("hash and RNG are deterministic and seed-sensitive", () => {
+    assert.equal(hashSeed("draw-26/130"), hashSeed("draw-26/130"));
+    assert.notEqual(hashSeed("a"), hashSeed("b"));
+    const draw = (seed: number) => Array.from({ length: 5 }, createRng(seed));
+    assert.deepEqual(draw(42), draw(42));
+    assert.notDeepEqual(draw(42), draw(43));
+    for (const value of draw(7)) assert.ok(value >= 0 && value < 1);
+  });
+
+  it("weighted sampling returns distinct items and favours heavy weights", () => {
+    const random = createRng(1);
+    let heavy = 0;
+    for (let trial = 0; trial < 400; trial++) {
+      const picked = weightedSample(["a", "b", "c"], [8, 1, 1], 2, random);
+      assert.equal(new Set(picked).size, 2);
+      if (picked[0] === "a") heavy++;
+    }
+    assert.ok(heavy > 260, `heavy first ${heavy}/400`);
+  });
+
+  it("the low-demand band keeps demand ≤ max(LOW_DEMAND_BAND, best × 1.15)", () => {
+    assert.equal(LOW_DEMAND_BAND, 0.5);
+    const tight = lowDemandBand([0.7, 0.8, 0.81, 1.2].map((demand, item) => ({ item, demand })));
+    assert.deepEqual(tight.map((entry) => entry.item), [0, 1]);
+    const floor = lowDemandBand([0.2, 0.45, 0.5, 0.51].map((demand, item) => ({ item, demand })));
+    assert.deepEqual(floor.map((entry) => entry.item), [0, 1, 2]);
+  });
+});
+
+describe("jackpot samples the low-demand band", () => {
+  const model = fitCrowdModel(syntheticDraws(300));
+  const linesOf = (id: (typeof STRATEGY_IDS)[number], budget: number, seed?: number) =>
+    buildPortfolio(id, budget, flatCounts, model, seed).flatMap(ticketLines);
+  const meanDemand = (lines: number[][]) => lines.reduce((sum, line) => sum + relativeDemand(model, line), 0) / lines.length;
+  const seeds = [1, 2, 3, 7, 11, 42, 99, 2026];
+
+  it("is reproducible: same model, budget and seed give identical lines", () => {
+    for (const budget of [10, 70, 230]) {
+      for (const seed of [1, 42]) {
+        assert.deepEqual(jackpotTickets(budget, model, seed), jackpotTickets(budget, model, seed), `${budget}/${seed}`);
+        assert.deepEqual(linesOf("jackpot", budget, seed), linesOf("jackpot", budget, seed));
+      }
+    }
+    assert.deepEqual(jackpotTickets(70, model), jackpotTickets(70, model)); // unseeded is still stable
+  });
+
+  it("different seeds usually pick different banker sets at HK$70", () => {
+    const pairs: [number, number][] = [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [11, 12]];
+    const bankers = (seed: number) => jackpotTickets(70, model, seed).map((ticket) => ticket.bankers.join(","));
+    const differing = pairs.filter(([left, right]) => bankers(left).join("|") !== bankers(right).join("|")).length;
+    assert.ok(differing >= pairs.length - 1, `only ${differing}/${pairs.length} seed pairs differ`);
+  });
+
+  it("keeps lines well below average demand and below any-prize", () => {
+    for (const budget of [10, 70, 230]) {
+      const anyPrize = meanDemand(linesOf("anyPrize", budget));
+      for (const seed of seeds) {
+        const jackpot = meanDemand(linesOf("jackpot", budget, seed));
+        assert.ok(jackpot < 0.8, `jackpot demand ${jackpot} at ${budget}/${seed}`);
+        assert.ok(jackpot < anyPrize, `jackpot ${jackpot} vs anyPrize ${anyPrize} at ${budget}/${seed}`);
+        assert.ok(Math.log2(jackpot) < 0, "crowd score should be negative");
+      }
     }
   });
 
-  it("still never repeats a line", () => {
-    for (const budget of [70, 230, 1000]) {
-      const lines = buildPortfolio("jackpot", budget, flatCounts, model).flatMap(ticketLines).map((line) => line.join(","));
-      assert.equal(new Set(lines).size, lines.length);
-      assert.equal(lines.length, Math.floor(budget / 5));
+  it("never repeats a line and spends the budget in HK$5 lines", () => {
+    for (const budget of [10, 70, 230, 1000]) {
+      for (const seed of seeds) {
+        const lines = linesOf("jackpot", budget, seed).map((line) => line.join(","));
+        assert.equal(new Set(lines).size, lines.length, `${budget}/${seed} repeats a line`);
+        assert.equal(lines.length, Math.floor(budget / 5));
+      }
     }
   });
 });

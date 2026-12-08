@@ -1,4 +1,5 @@
-import type { NormalizedBacktest, NormalizedStrategy, ReturnBand, TierHit } from "@/lib/dashboard/types";
+import type { BacktestViewMode } from "@/lib/dashboard/format";
+import type { GateSeries, MoneyStats, NormalizedBacktest, NormalizedStrategy, ReturnBand, TierHit } from "@/lib/dashboard/types";
 
 const BANDS: readonly { id: ReturnBand["id"]; label: string; tiers: readonly number[] }[] = [
   { id: "seventh", label: "7th", tiers: [7] },
@@ -67,4 +68,16 @@ export function hasGateSeries(strategy: NormalizedBacktest): boolean {
     || series.skippedDraws !== null
     || series.stats.roi !== null
     || series.stats.netPnlHkd !== null;
+}
+
+/** Stats shown for the selected backtest view. Falls back to always-play if gate data is missing. */
+export function displayStats(
+  strategy: NormalizedBacktest,
+  viewMode: BacktestViewMode,
+): { stats: MoneyStats; gate: GateSeries | null; usingGate: boolean } {
+  const gate = strategy.gateSeries;
+  if (viewMode === "gate" && gate && hasGateSeries(strategy)) {
+    return { stats: gate.stats, gate, usingGate: true };
+  }
+  return { stats: strategy.stats, gate, usingGate: false };
 }

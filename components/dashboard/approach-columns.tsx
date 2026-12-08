@@ -2,8 +2,17 @@
 
 import type { CSSProperties } from "react";
 import { NumberGroups } from "@/components/dashboard/balls";
-import { formatCount, formatHkd, formatPct, formatPerHundred, resultWord, TONE_NAME } from "@/lib/dashboard/format";
-import { allBelowStake, leastNegativeId, returnBands, returnGloss } from "@/lib/dashboard/returns";
+import { ViewModeToggle } from "@/components/dashboard/view-mode-toggle";
+import {
+  formatCount,
+  formatHkd,
+  formatPct,
+  formatPerHundred,
+  resultWord,
+  TONE_NAME,
+  type BacktestViewMode,
+} from "@/lib/dashboard/format";
+import { allBelowStake, displayStats, leastNegativeId, returnBands, returnGloss } from "@/lib/dashboard/returns";
 import type {
   CrowdShare,
   ExpectedReturn,
@@ -148,13 +157,16 @@ function ApproachColumn({
   strategy,
   track,
   leastNegative,
+  viewMode,
 }: {
   strategy: NormalizedStrategy;
   track: NormalizedBacktest | null;
   leastNegative: boolean;
+  viewMode: BacktestViewMode;
 }) {
   const featured = featuredProbability(strategy);
-  const word = track ? resultWord(track.stats.netPnlHkd) : null;
+  const shown = track ? displayStats(track, viewMode) : null;
+  const word = shown ? resultWord(shown.stats.netPnlHkd) : null;
   const resultClass = word === "Ahead" ? "text-jade" : word === "Behind" ? "text-vermilion" : "text-ink";
   const secondary = strategy.probabilities.filter((item) => item !== featured).slice(0, 2);
   const rationale = shortRationale(strategy.rationale);
@@ -206,28 +218,35 @@ function ApproachColumn({
         <NumberGroups groups={strategy.groups.slice(0, 4)} hiddenCount={strategy.hiddenGroupCount + Math.max(0, strategy.groups.length - 4)} compact />
       </div>
 
-      {track ? (
+      {shown ? (
         <footer className="mt-4 border-t border-line pt-3">
           <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
-            Backtest PnL
-            {track.stats.drawCount ? ` · ${track.stats.drawCount.toLocaleString("en-HK")} draws` : ""}
+            Backtest PnL · {shown.usingGate ? "gate filtered" : "always play"}
+            {shown.stats.drawCount ? ` · ${shown.stats.drawCount.toLocaleString("en-HK")} draws` : ""}
+            {shown.usingGate && shown.gate?.skippedDraws != null
+              ? ` · skipped ${shown.gate.skippedDraws.toLocaleString("en-HK")}`
+              : ""}
           </p>
           <p className={`num mt-1 font-display text-2xl leading-none ${resultClass}`}>
             <span className="mr-1.5 align-middle font-sans text-[0.65rem] font-semibold tracking-[0.12em] uppercase">{word}</span>
-            {formatPct(track.stats.roi)}
+            {formatPct(shown.stats.roi)}
           </p>
-          <p className={`num mt-1 text-sm ${resultClass}`}>{formatHkd(track.stats.netPnlHkd)}</p>
+          <p className={`num mt-1 text-sm ${resultClass}`}>{formatHkd(shown.stats.netPnlHkd)}</p>
           <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             <div className="flex justify-between gap-2">
               <dt className="text-ink-soft">Staked</dt>
-              <dd className="num">{formatHkd(track.stats.totalStakeHkd)}</dd>
+              <dd className="num">{formatHkd(shown.stats.totalStakeHkd)}</dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-ink-soft">Returned</dt>
-              <dd className="num">{formatHkd(track.stats.totalPayoutHkd)}</dd>
+              <dd className="num">{formatHkd(shown.stats.totalPayoutHkd)}</dd>
             </div>
           </dl>
-          <BandSplit tiers={track.tiers} />
+          {!shown.usingGate ? <BandSplit tiers={track!.tiers} /> : (
+            <p className="mt-3 text-[0.65rem] leading-snug text-ink-soft">
+              Prize-band hits stay on always-play (same tickets; only stake timing changes under the gate).
+            </p>
+          )}
         </footer>
       ) : null}
     </article>
@@ -238,11 +257,15 @@ export function ApproachColumns({
   budget,
   recommend,
   backtest,
+  viewMode,
+  onViewMode,
   onRetry,
 }: {
   budget: number;
   recommend: LoadState<NormalizedRecommend>;
   backtest: LoadState<NormalizedBacktest[]>;
+  viewMode: BacktestViewMode;
+  onViewMode: (mode: BacktestViewMode) => void;
   onRetry: () => void;
 }) {
   const strategies = recommend.status === "ready" ? recommend.data.strategies : [];
@@ -271,11 +294,14 @@ export function ApproachColumns({
             </p>
           ) : null}
         </div>
-        {(recommend.status === "error" || backtest.status === "error") ? (
-          <button type="button" className="stepper" onClick={onRetry}>
-            Check again
-          </button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <ViewModeToggle value={viewMode} onChange={onViewMode} />
+          {(recommend.status === "error" || backtest.status === "error") ? (
+            <button type="button" className="stepper" onClick={onRetry}>
+              Check again
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {recommend.status === "error" ? (
@@ -316,6 +342,7 @@ export function ApproachColumns({
               strategy={strategy}
               track={byId.get(strategy.id) ?? null}
               leastNegative={strategy.id === bestId}
+              viewMode={viewMode}
             />
           ))}
         </div>

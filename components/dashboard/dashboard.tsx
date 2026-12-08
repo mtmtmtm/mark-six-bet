@@ -5,7 +5,14 @@ import { ApproachColumns } from "@/components/dashboard/approach-columns";
 import { DeskHeader } from "@/components/dashboard/desk-header";
 import { PortfolioTrack } from "@/components/dashboard/portfolio-track";
 import { loadPortfolios } from "@/lib/dashboard/fetchers";
-import { formatWhen, MAX_BUDGET_HKD, MIN_BUDGET_HKD, readBudgetDraft } from "@/lib/dashboard/format";
+import {
+  DEFAULT_BACKTEST_VIEW,
+  formatWhen,
+  MAX_BUDGET_HKD,
+  MIN_BUDGET_HKD,
+  readBudgetDraft,
+  type BacktestViewMode,
+} from "@/lib/dashboard/format";
 import type { LoadState, NormalizedBacktest, NormalizedRecommend, PublicDesk } from "@/lib/dashboard/types";
 
 const EMPTY_LABELS = new Map<string, string>();
@@ -28,6 +35,7 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
   const [draft, setDraft] = useState(String(initialBudget));
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [viewMode, setViewMode] = useState<BacktestViewMode>(DEFAULT_BACKTEST_VIEW);
   const [portfolio, setPortfolio] = useState<PortfolioSnapshot | null>(null);
 
   useEffect(() => {
@@ -84,8 +92,15 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
       <main className="desk-body">
         <div className="mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
           {desk.notice ? <p role="alert" className="mb-4 text-sm text-vermilion">{desk.notice}</p> : null}
-          <ApproachColumns budget={budget} recommend={recommend} backtest={backtest} onRetry={retry} />
-          <PortfolioTrack budget={budget} state={backtest} labels={labels} />
+          <ApproachColumns
+            budget={budget}
+            recommend={recommend}
+            backtest={backtest}
+            viewMode={viewMode}
+            onViewMode={setViewMode}
+            onRetry={retry}
+          />
+          <PortfolioTrack budget={budget} state={backtest} labels={labels} viewMode={viewMode} onViewMode={setViewMode} />
           <footer className="mt-6 border-t border-line pt-3 text-xs leading-relaxed text-ink-soft">
             <p>
               {scraped ? <>Snapshot {formatWhen(scraped)}. </> : null}

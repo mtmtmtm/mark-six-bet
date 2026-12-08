@@ -5,6 +5,7 @@ import { hotToCold, mainFrequencies } from "../analysis/frequency";
 import { evaluateScheduledDrawGate, type DrawGate } from "../draw-gate/model";
 import { TOTAL_LINES } from "./combinatorics";
 import { fitCrowdModel, validateCrowdModel, type CrowdFeatures, type CrowdModel, type CrowdValidation } from "./crowd";
+import { hashSeed } from "./numbers";
 import { estimatePrizeTable } from "./probability";
 import { firstPrizeSharingAssumptions, portfolioCrowd, type FirstPrizeSharingAssumptions, type PortfolioCrowd, type PortfolioSharing, type TicketCrowd } from "./sharing";
 import { STRATEGIES, STRATEGY_IDS, buildPortfolio, optimalBreakevenShape, strategyProbabilities } from "./strategies";
@@ -88,6 +89,8 @@ function smallestThreeHitPayout(ticket: Ticket, prizes: PrizeTable): number {
 }
 
 export interface RecommendationContext {
+  drawDate?: string;
+  drawNo?: string;
   windowDraws: number;
   hot: number[];
   cold: number[];
@@ -116,7 +119,7 @@ function rationale(
   if (id === "jackpot") {
     notes.push(
       `${lines} distinct lines at HK$5 partial unit, the most lines ${hkd(budgetHkd)} can buy. P(1st prize) = ${lines} / ${TOTAL_LINES.toLocaleString("en-US")} (1 in ${oneIn(probabilities.firstPrize)?.toLocaleString("en-US")}). Any no-duplicate partial-unit structure gives the same odds; HK$10 singles would halve them.`,
-      `Lines are picked for low crowd demand (fewer birthday and month numbers, runs, 8s and shared last digits; higher sums), using a model fitted on past 5th/7th-prize winner counts. These lines average ${crowd.relativeDemand.toFixed(2)}× an average line's demand (crowd score ${crowd.crowdScore.toFixed(2)}). Odds are unchanged; if a line wins, the 1st–3rd prize is likely split among fewer winners.`,
+      `Lines are one sample from a low-demand band of near-tied unpopular lines, weighted toward lower crowd demand. Birthday and month numbers, runs, 8s and shared last digits stay soft features in a model fitted on past 5th/7th-prize winner counts; a higher sum pulls the other way. These lines average ${crowd.relativeDemand.toFixed(2)}× an average line's demand (crowd score ${crowd.crowdScore.toFixed(2)}). Odds are unchanged; if a line wins, the 1st–3rd prize is likely split among fewer winners.`,
       `If a line hits the 1st prize, about ${sharing.expectedOtherWinningUnits.toFixed(2)} other winning units are expected, so a HK$5 line would take about ${pct(sharing.expectedFundShare)} of the ${hkd(context.sharing.fundHkd)} fund on average (half the fund at most). Expected payout uses this share, not the whole fund.`,
       `Trade-off: every line shares the banker set, so wins cluster. P(any prize) is only ${pct(probabilities.anyPrize)}.`,
     );
@@ -155,7 +158,8 @@ export function recommendStrategy(
   prizes: PrizeTable,
   context: RecommendationContext,
 ): StrategyRecommendation {
-  const tickets = buildPortfolio(id, budgetHkd, counts, context.crowdModel);
+  const seed = hashSeed(context.drawDate || context.drawNo || "default");
+  const tickets = buildPortfolio(id, budgetHkd, counts, context.crowdModel, seed);
   const probabilities = strategyProbabilities(id, budgetHkd, tickets, prizes);
   const stakeHkd = tickets.reduce((sum, ticket) => sum + ticketCost(ticket), 0);
   const scored = portfolioCrowd(tickets, context.crowdModel, prizes, context.sharing);
@@ -249,6 +253,7 @@ function crowdModelSummary(model: CrowdModel, validation: CrowdValidation): Crow
     notes: [
       "crowdScore = log2(relativeDemand). 0 is an average line, −1 half as many co-holders, +1 twice as many.",
       "Crowd demand changes how a parimutuel 1st–3rd prize is shared, never the probability of winning it.",
+      "Birthday numbers, months, runs, 8s and shared last digits are soft weights on estimated demand. Jackpot lines are sampled from a low-demand band of near-tied lines.",
       "Recent hot/cold frequency is not a crowd feature; it has not been shown to move dividends.",
       `Walk-forward check (${validation.draws} draws, each scored by a model fitted only on earlier draws): R² ${validation.r2Target} on the 5th/7th target, ${validation.r2Tier3} on 3rd-prize winner counts.`,
     ],
@@ -266,6 +271,8 @@ export function recommend(snapshot: MarkSixSnapshot, budgetHkd: number, window: 
   prizes[1] = sharing.fundHkd;
   const crowd = crowdFor(snapshot.draws, next?.drawDate ?? null);
   const context: RecommendationContext = {
+    drawDate: next?.drawDate,
+    drawNo: next?.drawNo,
     windowDraws: recent.length,
     hot: ranking.slice(0, 5),
     cold: ranking.slice(-5).reverse(),

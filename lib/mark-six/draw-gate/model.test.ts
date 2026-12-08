@@ -128,17 +128,20 @@ describe("draw gate walk-forward backtest", () => {
   it("holds ticket selection and stake fixed while skipping low-score draws", () => {
     const result = runBacktest([special, regular, ...history], options);
     const { decisions, strategies: [comparison] } = result.drawGate;
-    const { summary, equityCurve } = result.strategies[0];
+    const { summary, equityCurve, gateFiltered } = result.strategies[0]!;
     assert.deepEqual(decisions.map(({ action }) => action), ["skip", "small"]);
-    assert.deepEqual(comparison.alwaysPlay, {
-      totalStake: summary.totalStake, netPnl: summary.netPnl, roi: summary.roi,
-      drawsPlayed: 2, centsBack: 100 * summary.totalPayout / summary.totalStake,
-    });
-    const { stake, payout, pnl } = equityCurve[1];
-    assert.deepEqual(comparison.gateFiltered, {
-      totalStake: stake, netPnl: pnl, roi: Number((pnl / stake).toFixed(4)),
-      drawsPlayed: 1, centsBack: Number((100 * payout / stake).toFixed(2)),
-    });
+    assert.equal(comparison.alwaysPlay.totalStake, summary.totalStake);
+    assert.equal(comparison.alwaysPlay.netPnl, summary.netPnl);
+    assert.equal(comparison.alwaysPlay.drawsPlayed, 2);
+    const { stake, payout, pnl } = equityCurve[1]!;
+    assert.equal(comparison.gateFiltered.totalStake, stake);
+    assert.equal(comparison.gateFiltered.netPnl, pnl);
+    assert.equal(comparison.gateFiltered.drawsPlayed, 1);
+    assert.equal(comparison.gateFiltered.skippedDraws, 1);
+    assert.equal(comparison.gateFiltered.centsBack, Number(((100 * payout) / stake).toFixed(2)));
+    assert.equal(gateFiltered.equityCurve.length, 2);
+    assert.equal(gateFiltered.equityCurve[0]!.stake, 0);
+    assert.equal(gateFiltered.equityCurve[1]!.equity, pnl);
   });
 
   it("keeps a decision unchanged when the target outcome or later draws change", () => {
@@ -151,8 +154,12 @@ describe("draw gate walk-forward backtest", () => {
 
   it("reports zero stake and undefined rates when every draw is skipped", () => {
     const result = runBacktest([...history, regular], options);
-    assert.deepEqual(result.drawGate.strategies[0].gateFiltered, {
-      totalStake: 0, netPnl: 0, roi: null, drawsPlayed: 0, centsBack: null,
-    });
+    const gated = result.drawGate.strategies[0]!.gateFiltered;
+    assert.equal(gated.totalStake, 0);
+    assert.equal(gated.netPnl, 0);
+    assert.equal(gated.roi, null);
+    assert.equal(gated.drawsPlayed, 0);
+    assert.equal(gated.centsBack, null);
+    assert.ok(gated.skippedDraws >= 1);
   });
 });

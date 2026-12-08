@@ -4,7 +4,8 @@ import { prizeTierForMatches, type SixNumbers } from "../rules";
 import type { Draw } from "../types";
 import { runBacktest } from "../pnl/backtest";
 import { DEFAULT_PRIZE_TABLE, evaluatePortfolio, mulberry32 } from "./probability";
-import { STRATEGY_IDS, buildPortfolio, optimalBreakevenShape } from "./strategies";
+import { PRIOR_CROWD_MODEL, relativeDemand, scoreLine } from "./crowd";
+import { STRATEGY_IDS, buildPortfolio, jackpotTickets, optimalBreakevenShape } from "./strategies";
 import { emptyTierCounts, scoreTicket, ticketCost, ticketError, ticketLines } from "./tickets";
 import type { Ticket } from "./types";
 
@@ -109,10 +110,20 @@ describe("strategy portfolios", () => {
     near(optimalBreakevenShape(30).probability, 0.0558, 5e-4);
   });
 
-  it("jackpot prefers balls above 31", () => {
-    const [ticket] = buildPortfolio("jackpot", 70, flatCounts);
-    const balls = [...ticket.bankers, ...ticket.legs];
-    assert.ok(balls.filter((ball) => ball > 31).length >= 18);
+  it("jackpot leans away from birthday numbers without banning them", () => {
+    // Soft preference: a quiet ball ≤ 31 may be sampled, but lines stay below average demand.
+    for (const seed of [1, 2, 3, 42]) {
+      const tickets = buildPortfolio("jackpot", 70, flatCounts, PRIOR_CROWD_MODEL, seed);
+      const lines = tickets.flatMap(ticketLines);
+      const mean = lines.reduce((sum, line) => sum + relativeDemand(PRIOR_CROWD_MODEL, line), 0) / lines.length;
+      assert.ok(mean < 1, `seed ${seed} mean demand ${mean}`);
+      assert.ok(scoreLine(PRIOR_CROWD_MODEL, lines[0]).crowdScore < 0.5);
+    }
+  });
+
+  it("jackpot is reproducible by seed and passes the seed through buildPortfolio", () => {
+    assert.deepEqual(buildPortfolio("jackpot", 70, flatCounts, PRIOR_CROWD_MODEL, 5), jackpotTickets(70, PRIOR_CROWD_MODEL, 5));
+    assert.deepEqual(buildPortfolio("jackpot", 230, flatCounts, PRIOR_CROWD_MODEL, 9), buildPortfolio("jackpot", 230, flatCounts, PRIOR_CROWD_MODEL, 9));
   });
 });
 

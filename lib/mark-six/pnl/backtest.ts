@@ -4,6 +4,7 @@ import { chronological, mainFrequencies } from "../analysis/frequency";
 import { DrawGateModel, type DrawGate } from "../draw-gate/model";
 import { crowdObservations, fitCrowdModelFromRows } from "../portfolios/crowd";
 import { estimatePrizeTable, expectedPayout } from "../portfolios/probability";
+import { hashSeed } from "../portfolios/numbers";
 import { STRATEGIES, STRATEGY_IDS, buildPortfolio, strategyProbabilities } from "../portfolios/strategies";
 import { emptyTierCounts, fixedPrize, scoreTicket, ticketCost, tierRecord } from "../portfolios/tickets";
 import type { PortfolioProbabilities, StrategyId, TierRecord } from "../portfolios/types";
@@ -51,6 +52,17 @@ export interface BacktestSummary {
   expected: { hitRateAny: number; hitRateBreakeven: number; payoutPerDraw: number; method: PortfolioProbabilities["method"] };
 }
 
+export interface GateBacktestSummary {
+  totalStake: number;
+  totalPayout: number;
+  netPnl: number;
+  roi: number | null;
+  drawsPlayed: number;
+  centsBack: number | null;
+  skippedDraws: number;
+  equityCurve: EquityPoint[];
+}
+
 export interface StrategyBacktest {
   id: StrategyId;
   label: string;
@@ -59,6 +71,8 @@ export interface StrategyBacktest {
   summary: BacktestSummary;
   equityCurve: EquityPoint[];
   winWaysTimeline: WinWayEvent[];
+  /** Always-play curve with stake/payout zeroed on gate skips; equity rebuilt. */
+  gateFiltered: GateBacktestSummary;
 }
 
 export interface BacktestOptions {
@@ -84,33 +98,50 @@ export interface BacktestResult {
   };
 }
 
-export interface GateBacktestSummary {
-  totalStake: number;
-  netPnl: number;
-  roi: number | null;
-  drawsPlayed: number;
-  centsBack: number | null;
-}
-
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
-function gateSummary(points: readonly EquityPoint[]): GateBacktestSummary {
+/** Rebuild equity on non-skip draws; skipped draws keep stake/payout 0 and flat equity. */
+function gateFilteredPath(
+  equityCurve: readonly EquityPoint[],
+  decisions: readonly { action: string }[],
+): GateBacktestSummary {
+  let equity = 0;
   let totalStake = 0;
   let totalPayout = 0;
   let drawsPlayed = 0;
-  for (const { stake, payout } of points) {
-    totalStake += stake;
-    totalPayout += payout;
-    if (stake > 0) drawsPlayed++;
+  let skippedDraws = 0;
+  const points: EquityPoint[] = [];
+  for (let index = 0; index < equityCurve.length; index++) {
+    const point = equityCurve[index]!;
+    if (decisions[index]?.action === "skip") {
+      skippedDraws++;
+      points.push({ ...point, stake: 0, payout: 0, pnl: 0, equity });
+      continue;
+    }
+    totalStake += point.stake;
+    totalPayout += point.payout;
+    drawsPlayed++;
+    equity = round2(equity + point.pnl);
+    points.push({ ...point, equity });
   }
   const netPnl = round2(totalPayout - totalStake);
   return {
     totalStake,
+    totalPayout: round2(totalPayout),
     netPnl,
-    roi: totalStake ? round2(100 * netPnl / totalStake) / 100 : null,
+    roi: totalStake ? round2((100 * netPnl) / totalStake) / 100 : null,
     drawsPlayed,
-    centsBack: totalStake ? round2(100 * totalPayout / totalStake) : null,
+    centsBack: totalStake ? round2((100 * totalPayout) / totalStake) : null,
+    skippedDraws,
+    equityCurve: points,
   };
+}
+
+function gateSummary(points: readonly EquityPoint[]): GateBacktestSummary {
+  return gateFilteredPath(
+    points,
+    points.map((point) => ({ action: point.stake > 0 ? "play" : "skip" })),
+  );
 }
 
 /**
@@ -184,7 +215,8 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
       const crowd = id === "jackpot"
         ? fitCrowdModelFromRows(crowdRows.filter((row) => row.drawDate < draw.drawDate))
         : undefined;
-      const tickets = buildPortfolio(id, budgetHkd, mainFrequencies(history), crowd);
+      const seed = id === "jackpot" ? hashSeed(draw.drawDate) : undefined;
+      const tickets = buildPortfolio(id, budgetHkd, mainFrequencies(history), crowd, seed);
       modelTickets = tickets;
       const prizes = drawPrizeTable(draw);
       const main = new Set(draw.numbers);
@@ -257,6 +289,8 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
         method: model.method,
       },
     };
+    const alwaysPlay = gateSummary(equityCurve);
+    const gateFiltered = gateFilteredPath(equityCurve, decisions);
     return {
       id,
       label: STRATEGIES[id].label,
@@ -265,6 +299,7 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
       summary,
       equityCurve,
       winWaysTimeline,
+      gateFiltered,
     } satisfies StrategyBacktest;
   });
 
@@ -288,14 +323,14 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
       assumptions: [
         "The gate uses the draw's announced Snowball status and learns rollover depth, comparable funds, sales and dividends exclusively from earlier settled draws.",
         "Historical pre-draw announcements of the fund and jackpot are unavailable. The gate uses a fund proxy from earlier results.",
-        "The gate-filtered path uses the same tickets and stake as always-play on small and play draws. Skipped draws have zero stake and payout.",
+        "The gate-filtered path uses the same tickets and stake as always-play on small and play draws. Skipped draws have zero stake and payout; equity is rebuilt only on played draws.",
         "Returns use the strategy backtest's historical dividends, including zero recorded payout for unpriced wins.",
       ],
       decisions,
-      strategies: results.map(({ id, equityCurve }) => ({
+      strategies: results.map(({ id, equityCurve, gateFiltered }) => ({
         id,
         alwaysPlay: gateSummary(equityCurve),
-        gateFiltered: gateSummary(equityCurve.filter((_, index) => decisions[index].action !== "skip")),
+        gateFiltered,
       })),
     },
   };

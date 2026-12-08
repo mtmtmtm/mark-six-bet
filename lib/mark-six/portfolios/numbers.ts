@@ -1,6 +1,74 @@
 import { BALL_COUNT } from "../rules";
 import { hotToCold } from "../analysis/frequency";
 import { relativeDemand, type CrowdModel } from "./crowd";
+export { mulberry32 as createRng } from "./probability";
+
+export const LOW_DEMAND_BAND = 0.5;
+export const LOW_DEMAND_SLACK = 1.15;
+
+/** FNV-1a over the string's UTF-16 code units. */
+export function hashSeed(text: string): number {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index++) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function sampleWeightedWithoutReplacement(
+  items: readonly { id: number; weight: number }[],
+  count: number,
+  rng: () => number,
+): number[] {
+  const remaining = [...items];
+  const selected: number[] = [];
+  while (selected.length < count && remaining.length > 0) {
+    const total = remaining.reduce((sum, item) => sum + item.weight, 0);
+    let threshold = rng() * total;
+    let index = 0;
+    while (index < remaining.length - 1 && threshold >= remaining[index].weight) {
+      threshold -= remaining[index].weight;
+      index++;
+    }
+    selected.push(remaining.splice(index, 1)[0].id);
+  }
+  return selected;
+}
+
+/** Picks one index with probability proportional to its (non-negative) weight. */
+export function weightedPick(weights: readonly number[], random: () => number): number {
+  const total = weights.reduce((sum, weight) => sum + Math.max(0, weight), 0);
+  if (!(total > 0)) return Math.floor(random() * weights.length);
+  let target = random() * total;
+  for (let index = 0; index < weights.length; index++) {
+    target -= Math.max(0, weights[index]);
+    if (target < 0) return index;
+  }
+  return weights.length - 1;
+}
+
+/** Draws `count` distinct items, each step weighted by the remaining weights. */
+export function weightedSample<T>(items: readonly T[], weights: readonly number[], count: number, random: () => number): T[] {
+  const pool = items.map((item, index) => ({ item, weight: weights[index] }));
+  const result: T[] = [];
+  while (result.length < count && pool.length > 0) {
+    const index = weightedPick(
+      pool.map((entry) => entry.weight),
+      random,
+    );
+    result.push(pool[index].item);
+    pool.splice(index, 1);
+  }
+  return result;
+}
+
+/** Candidates whose demand is within the low-demand band: ≤ max(LOW_DEMAND_BAND, best × slack). */
+export function lowDemandBand<T>(candidates: readonly { item: T; demand: number }[]): { item: T; demand: number }[] {
+  if (candidates.length === 0) return [];
+  const best = Math.min(...candidates.map((candidate) => candidate.demand));
+  const limit = Math.max(LOW_DEMAND_BAND, best * LOW_DEMAND_SLACK);
+  return candidates.filter((candidate) => candidate.demand <= limit);
+}
 
 /**
  * Ball order for low-crowd lines under a fitted crowd model (least crowded

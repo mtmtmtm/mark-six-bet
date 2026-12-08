@@ -1,10 +1,13 @@
 import { HONG_KONG_TIME_ZONE } from "@/lib/mark-six/dates";
 import type { Tone } from "@/lib/dashboard/types";
 
-export const DEFAULT_BUDGET_HKD = 70;
+export const DEFAULT_BUDGET_HKD = 20;
 export const MIN_BUDGET_HKD = 5;
 export const MAX_BUDGET_HKD = 5000;
-export const BUDGET_PRESETS = [40, 70, 200] as const;
+export const BUDGET_PRESETS = [20, 40, 70] as const;
+
+export type BacktestViewMode = "gate" | "always";
+export const DEFAULT_BACKTEST_VIEW: BacktestViewMode = "gate";
 
 const hkd = new Intl.NumberFormat("en-HK", {
   style: "currency",

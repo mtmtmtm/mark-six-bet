@@ -2,7 +2,7 @@ import { BALL_COUNT, FULL_UNIT_HKD, LINE_SIZE, PARTIAL_UNIT_HKD, type EntryKind 
 import { hotToCold } from "../analysis/frequency";
 import { choose } from "./combinatorics";
 import { PRIOR_CROWD_MODEL, relativeDemand, type CrowdModel } from "./crowd";
-import { balancedOrder, byRank, dealIntoGroups, lowCrowdOrder } from "./numbers";
+import { LOW_DEMAND_BAND, LOW_DEMAND_SLACK, balancedOrder, byRank, createRng, dealIntoGroups, lowCrowdOrder, sampleWeightedWithoutReplacement } from "./numbers";
 import { DEFAULT_PRIZE_TABLE, evaluatePortfolio } from "./probability";
 import type { PortfolioProbabilities, PrizeTable, StrategyId, Ticket } from "./types";
 
@@ -15,8 +15,8 @@ export const STRATEGY_IDS: readonly StrategyId[] = ["jackpot", "anyPrize", "brea
 export const STRATEGIES: Record<StrategyId, { label: string; objective: string; structure: string }> = {
   jackpot: {
     label: "Maximize 1st prize",
-    objective: "Maximize P(1st prize) by buying as many distinct six-number lines as the budget allows.",
-    structure: "HK$5 partial-unit banker entries (no duplicate lines) whose lines have the lowest modelled crowd demand, so a win would be shared with fewer players. Odds are unchanged.",
+    objective: "Maximize P(1st prize) by buying as many distinct six-number lines as the budget allows, sampled from a low-demand band so a win is shared with fewer players.",
+    structure: "HK$5 partial-unit banker entries (no duplicate lines) sampled from a low-demand band of near-tied lines, weighted toward lower crowd demand, so a win would be shared with fewer players. Birthday and month numbers, runs and 8s stay soft crowd features. Odds are unchanged.",
   },
   anyPrize: {
     label: "Maximize any prize",
@@ -35,46 +35,57 @@ export const STRATEGIES: Record<StrategyId, { label: string; objective: string; 
 /** Most legs a 5-banker entry can take while staying within 49 balls. */
 const MAX_LEGS_WITH_FIVE_BANKERS = BALL_COUNT - 5;
 
-/**
- * Index 5-sets (lexicographic) whose pairwise intersections are at most 3.
- * Two 5-banker entries whose banker sets share ≤ 3 balls cannot produce the
- * same line, because a line containing both banker sets would need ≥ 7 balls.
- */
-function bankerIndexSets(count: number): number[][] {
-  const chosen: number[][] = [];
-  const current = [0, 1, 2, 3, 4];
-  while (chosen.length < count) {
-    if (chosen.every((set) => set.filter((index) => current.includes(index)).length <= 3)) chosen.push([...current]);
-    let position = 4;
-    while (position >= 0 && current[position] === BALL_COUNT - 5 + position) position--;
-    if (position < 0) throw new Error("Ran out of banker sets");
-    current[position]++;
-    for (let next = position + 1; next < 5; next++) current[next] = current[next - 1] + 1;
-  }
-  return chosen;
+/** Banker sets that share at most three balls cannot produce the same six-ball line. */
+function distinctBankerSet(bankers: number[], tickets: readonly Ticket[]): boolean {
+  return tickets.every((ticket) => ticket.bankers.filter((ball) => bankers.includes(ball)).length <= 3);
 }
 
-/**
- * HK$5 banker entries with up to 44 legs. Bankers come from the low-crowd ball
- * order (index sets overlapping in ≤ 3 balls, so no line repeats); each
- * ticket's legs are the balls whose line (bankers + leg) has the lowest crowd
- * demand. Hot/cold frequency is not used: it is not a proven crowd signal.
- */
-export function jackpotTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROWD_MODEL): Ticket[] {
+function fallbackBankers(order: readonly number[], tickets: readonly Ticket[]): number[] {
+  const indices = [0, 1, 2, 3, 4];
+  while (true) {
+    const bankers = indices.map((index) => order[index]);
+    if (distinctBankerSet(bankers, tickets)) return bankers;
+
+    let position = indices.length - 1;
+    while (position >= 0 && indices[position] === order.length - indices.length + position) position--;
+    if (position < 0) throw new Error("Ran out of distinct banker sets");
+    indices[position]++;
+    for (let next = position + 1; next < indices.length; next++) indices[next] = indices[next - 1] + 1;
+  }
+}
+
+export function jackpotTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROWD_MODEL, seed = 0): Ticket[] {
   const lines = Math.floor(budgetHkd / PARTIAL_UNIT_HKD);
   if (lines < 2) return [];
   const ticketCount = Math.ceil(lines / MAX_LEGS_WITH_FIVE_BANKERS);
   const order = lowCrowdOrder(crowd);
-  return bankerIndexSets(ticketCount).map((indices, ticketIndex) => {
+  const shortlist = order.slice(0, 20).map((ball) => ({ id: ball, weight: 1 / relativeDemand(crowd, [ball]) }));
+  const tickets: Ticket[] = [];
+  for (let ticketIndex = 0; ticketIndex < ticketCount; ticketIndex++) {
+    const rng = createRng(seed + ticketIndex * 9973);
     const legCount = Math.floor(lines / ticketCount) + (ticketIndex < lines % ticketCount ? 1 : 0);
-    const bankers = indices.map((index) => order[index]);
-    const demand = new Map(order.map((ball) => [ball, relativeDemand(crowd, [...bankers, ball])]));
-    const legs = order
+    let bankers = sampleWeightedWithoutReplacement(shortlist, 5, rng);
+    for (let attempt = 0; attempt < 32 && !distinctBankerSet(bankers, tickets); attempt++) {
+      bankers = sampleWeightedWithoutReplacement(shortlist, 5, rng);
+    }
+    if (!distinctBankerSet(bankers, tickets)) bankers = fallbackBankers(order, tickets);
+
+    const candidates = order
       .filter((ball) => !bankers.includes(ball))
-      .sort((left, right) => demand.get(left)! - demand.get(right)! || right - left)
-      .slice(0, legCount);
-    return { kind: "banker", bankers: sortBalls(bankers), legs: sortBalls(legs), lineStakeHkd: PARTIAL_UNIT_HKD };
-  });
+      .map((ball) => ({ id: ball, demand: relativeDemand(crowd, [...bankers, ball]) }))
+      .sort((left, right) => left.demand - right.demand || right.id - left.id);
+    const band = Math.max(LOW_DEMAND_BAND, candidates[0].demand * LOW_DEMAND_SLACK);
+    const eligible = candidates.filter(({ demand }) => demand <= band);
+    const legs = sampleWeightedWithoutReplacement(
+      eligible.map(({ id, demand }) => ({ id, weight: 1 / demand })),
+      legCount,
+      rng,
+    );
+    const shortfall = legCount - legs.length;
+    legs.push(...candidates.slice(eligible.length, eligible.length + shortfall).map(({ id }) => id));
+    tickets.push({ kind: "banker", bankers: sortBalls(bankers), legs: sortBalls(legs), lineStakeHkd: PARTIAL_UNIT_HKD });
+  }
+  return tickets;
 }
 
 // --- Any prize ---------------------------------------------------------------
@@ -214,22 +225,24 @@ export function buildPortfolio(
   budgetHkd: number,
   counts: readonly number[],
   crowd: CrowdModel = PRIOR_CROWD_MODEL,
+  seed = 0,
 ): Ticket[] {
-  if (id === "jackpot") return jackpotTickets(budgetHkd, crowd);
+  if (id === "jackpot") return jackpotTickets(budgetHkd, crowd, seed);
   if (id === "anyPrize") return anyPrizeTickets(budgetHkd, counts);
   return breakevenTickets(budgetHkd, counts);
 }
 
 const probabilityCache = new Map<string, PortfolioProbabilities>();
 
-/** Probabilities depend only on shapes and prizes, so they are cached per strategy and budget. */
+/** Multiple jackpot tickets can have different overlap across seeds. */
 export function strategyProbabilities(
   id: StrategyId,
   budgetHkd: number,
   tickets: readonly Ticket[],
   prizes: PrizeTable,
 ): PortfolioProbabilities {
-  const key = `${id}|${budgetHkd}|${prizes.join(",")}`;
+  const layout = id === "jackpot" && tickets.length > 1 ? JSON.stringify(tickets) : "";
+  const key = `${id}|${budgetHkd}|${prizes.join(",")}|${layout}`;
   let result = probabilityCache.get(key);
   if (!result) {
     result = evaluatePortfolio(tickets, prizes, budgetHkd);

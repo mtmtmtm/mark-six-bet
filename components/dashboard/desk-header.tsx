@@ -5,20 +5,20 @@ import { formatHkd, formatPerHundred, formatWhen } from "@/lib/dashboard/format"
 import type { DrawGate, GateAction, HotColdView, NumberCount, PrizeView, ScheduleResponse } from "@/lib/dashboard/types";
 
 const GATE_WORD: Record<GateAction, string> = {
-  skip: "Skip",
-  small: "Small",
-  play: "Play",
+  skip: "SKIP",
+  small: "SMALL",
+  play: "PLAY",
 };
 
 const GATE_FALLBACK: Record<GateAction, string> = {
-  skip: "Skip when poor.",
-  small: "Small stake when the return is thin.",
+  skip: "Skip this draw — expected return looks poor versus stake.",
+  small: "Small stake only — return is thin after sharing.",
   play: "Play size. Expected return can still sit below the stake.",
 };
 
 function gateLine(gate: DrawGate): string {
   const text = gate.rationale?.trim() || GATE_FALLBACK[gate.action];
-  return text.length > 160 ? `${text.slice(0, 157)}…` : text;
+  return text.length > 180 ? `${text.slice(0, 177)}…` : text;
 }
 
 function CompactBalls({ items, tone }: { items: readonly NumberCount[]; tone: "hot" | "cold" }) {
@@ -71,7 +71,28 @@ export function DeskHeader({
 
   return (
     <header className="desk-top">
-      <div className="mx-auto flex w-full max-w-[90rem] flex-col gap-5 px-4 py-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex w-full max-w-[90rem] flex-col gap-4 px-4 py-4 sm:px-6 lg:px-8">
+        {gateReady && gate ? (
+          <div
+            className={`gate-banner gate-banner--${gate.action}`}
+            role="status"
+            aria-label={`Draw gate decision: ${GATE_WORD[gate.action]}`}
+          >
+            <p className="gate-banner__action num">{GATE_WORD[gate.action]}</p>
+            <div className="min-w-0 flex-1">
+              <p className="text-[0.65rem] font-semibold tracking-[0.18em] text-gold-bright/85 uppercase">
+                Draw gate · next draw
+              </p>
+              <p className="mt-1 text-sm leading-snug text-paper/85">{gateLine(gate)}</p>
+              {gate.perHundredHkd !== null ? (
+                <p className="num mt-1 text-sm text-paper/75">
+                  ~{formatPerHundred(gate.perHundredHkd)} back per HK$100 (model)
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div className="min-w-0">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -120,20 +141,6 @@ export function DeskHeader({
                 ) : null}
               </div>
             </div>
-            {gateReady && gate ? (
-              <div className="mt-3 max-w-xl border-t border-white/10 pt-3">
-                <p className="text-[0.65rem] font-semibold tracking-[0.16em] text-gold-bright/80 uppercase">Draw gate</p>
-                <p className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span className={`font-semibold tracking-[0.14em] uppercase ${gate.action === "skip" ? "text-[#ffb4a4]" : "text-paper"}`}>
-                    {GATE_WORD[gate.action]}
-                  </span>
-                  {gate.perHundredHkd !== null ? (
-                    <span className="num text-sm text-paper/80">{formatPerHundred(gate.perHundredHkd)} back per HK$100</span>
-                  ) : null}
-                </p>
-                <p className="mt-1 text-sm leading-snug text-paper/75">{gateLine(gate)}</p>
-              </div>
-            ) : null}
           </div>
           <BudgetControl
             budget={budget}
