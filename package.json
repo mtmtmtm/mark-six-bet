@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit",
     "sync": "tsx scripts/sync.ts",
     "backtest": "tsx scripts/backtest.ts",
-    "test": "tsx --test lib/mark-six/portfolios/portfolios.test.ts lib/mark-six/portfolios/crowd.test.ts lib/mark-six/draw-gate/model.test.ts"
+    "test": "tsx --test lib/mark-six/portfolios/portfolios.test.ts lib/mark-six/portfolios/crowd.test.ts lib/mark-six/draw-gate/model.test.ts lib/dashboard/parse.test.ts"
   },
   "dependencies": {
     "next": "16.5.1",

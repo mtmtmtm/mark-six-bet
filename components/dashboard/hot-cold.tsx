@@ -7,7 +7,7 @@ function intro(view: HotColdView): string {
   const windowNote = view.drawCount === view.window
     ? `the last ${draws} draws`
     : `${draws} draws in a ${view.window.toLocaleString("en-HK")}-draw window`;
-  return `${scope} across ${windowNote}. Ties break toward the smaller number.`;
+  return `${scope} across ${windowNote}. A crowd and spread prior from past draws, not a forecast of the next balls. Ties break toward the smaller number.`;
 }
 
 function NumberList({ items, tone }: { items: readonly NumberCount[]; tone: "hot" | "cold" }) {
@@ -45,14 +45,14 @@ export function HotCold({ hotCold }: { hotCold: HotColdView | null }) {
             <h3 className="font-display text-3xl tracking-tight">
               Hot <span lang="zh-Hant-HK">熱</span>
             </h3>
-            <p className="mt-1 text-sm text-ink-soft">Five most frequent</p>
+            <p className="mt-1 text-sm text-ink-soft">Five most frequent — spread prior, not due next</p>
             <NumberList items={hotCold.hot} tone="hot" />
           </div>
           <div className="md:border-l md:border-line md:pl-10">
             <h3 className="font-display text-3xl tracking-tight">
               Cold <span lang="zh-Hant-HK">凍</span>
             </h3>
-            <p className="mt-1 text-sm text-ink-soft">Five least frequent</p>
+            <p className="mt-1 text-sm text-ink-soft">Five least frequent — spread prior, not due next</p>
             <NumberList items={hotCold.cold} tone="cold" />
           </div>
         </div>

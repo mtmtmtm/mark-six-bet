@@ -65,11 +65,14 @@ export interface NormalizedStrategy {
   probabilities: ProbabilityItem[];
   combinationCount: number | null;
   hiddenGroupCount: number;
+  expectedReturn: ExpectedReturn;
+  crowd: CrowdShare | null;
 }
 
 export interface NormalizedRecommend {
   drawLabel: string | null;
   strategies: NormalizedStrategy[];
+  gate: DrawGate | null;
 }
 
 export interface EquityPoint {
@@ -89,6 +92,54 @@ export interface TierHit {
   drawWins: number | null;
   /** drawWins / drawCount, or null when unknown. */
   rate: number | null;
+  /** Money attributed to this division, when the payload has it. */
+  payoutHkd: number | null;
+}
+
+/** Stake fraction expected back. Missing fields stay null — the UI must not invent a return. */
+export interface ExpectedReturn {
+  /** Fraction of stake, e.g. 0.54 means HK$54 back per HK$100. */
+  ratio: number | null;
+  payoutHkd: number | null;
+  /** HKD expected back per HK$100 staked. */
+  perHundredHkd: number | null;
+}
+
+/** Jackpot sharing prior. Present only when the payload carries a score. Odds are unchanged. */
+export interface CrowdShare {
+  crowdScore: number | null;
+  relativeDemand: number | null;
+  note: string | null;
+}
+
+export type GateAction = "skip" | "small" | "play";
+
+/** Next-draw stake gate. Absent when the math engine has not published one. */
+export interface DrawGate {
+  action: GateAction;
+  /** HKD expected back per HK$100, when the payload includes a return figure. */
+  perHundredHkd: number | null;
+  rationale: string | null;
+}
+
+export interface ReturnBand {
+  id: "seventh" | "mid" | "top";
+  label: string;
+  /** Winning lines in the band. */
+  count: number;
+  /**
+   * Sum of per-tier draw wins. A draw that hits two prizes in the band is counted twice.
+   * Null when the payload has no draw-win counts.
+   */
+  drawWins: number | null;
+  payoutHkd: number | null;
+}
+
+/** Backtest restricted to draws the gate would have played. */
+export interface GateSeries {
+  points: EquityPoint[];
+  stats: MoneyStats;
+  skippedDraws: number | null;
 }
 
 export interface MoneyStats {
@@ -111,6 +162,8 @@ export interface NormalizedBacktest {
   tiers: TierHit[];
   payoutDraws: number;
   payoutKnown: boolean;
+  /** Null when this build has no gate-filtered curve or totals. */
+  gateSeries: GateSeries | null;
 }
 
 export type LoadFailure = number | "network" | "shape";

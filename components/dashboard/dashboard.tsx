@@ -68,6 +68,8 @@ export function Dashboard({ initialBudget, desk }: { initialBudget: number; desk
         schedule={desk.schedule}
         prize={desk.prize}
         hotCold={desk.hotCold}
+        gate={recommend.status === "ready" ? recommend.data.gate : null}
+        gateReady={recommend.status === "ready"}
         budget={budget}
         draft={draft}
         error={budgetError}

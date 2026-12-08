@@ -134,9 +134,11 @@ export function formatPct(value: number | null | undefined, digits = 1): string 
   return `${signed}%`;
 }
 
-export function formatRatePct(value: number | null | undefined, digits = 1): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  const percent = value * 100;
-  const places = percent > 0 && percent < 0.1 ? 2 : digits;
-  return `${percent.toFixed(places)}%`;
+/** HKD expected back for a HK$100 stake, e.g. 46.4 → "HK$46.4". */
+export function formatPerHundred(hkdBack: number | null | undefined): string {
+  if (hkdBack === null || hkdBack === undefined || !Number.isFinite(hkdBack)) return "—";
+  const rounded = Math.round(hkdBack * 10) / 10;
+  const digits = Number.isInteger(rounded) ? 0 : 1;
+  return `HK$${rounded.toLocaleString("en-HK", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
 }
+
