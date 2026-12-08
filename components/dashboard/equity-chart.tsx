@@ -72,23 +72,31 @@ function endingEquity(rows: readonly AlignedRow[], id: string): number | null {
 export function EquityChart({
   strategies,
   rows,
+  gateRows = [],
 }: {
   strategies: readonly NormalizedBacktest[];
   rows: readonly AlignedRow[];
+  gateRows?: readonly AlignedRow[];
 }) {
   const [index, setIndex] = useState(() => Math.max(0, rows.length - 1));
   const last = Math.max(0, rows.length - 1);
   const active = Math.min(index, last);
+  const gateIndex = new Map(gateRows.map((row) => [`${row.drawDate}\u0000${row.drawId}`, row]));
   const series = strategies.map((strategy) => ({
     strategy,
     values: rows.map((row) => equityAt(row.byId[strategy.id])),
   }));
+  const gateSeries = strategies.map((strategy) => ({
+    strategy,
+    values: rows.map((row) => equityAt(gateIndex.get(`${row.drawDate}\u0000${row.drawId}`)?.byId[strategy.id])),
+  }));
   const flat = series.flatMap((item) => item.values.filter((value): value is number => value !== null));
+  const gateFlat = gateSeries.flatMap((item) => item.values.filter((value): value is number => value !== null));
   if (rows.length === 0 || flat.length === 0) {
     return <p className="mt-4 text-ink-soft">No equity curve was returned for this budget.</p>;
   }
 
-  const { min, max } = domain(flat);
+  const { min, max } = domain([...flat, ...gateFlat]);
   const axis = ticks(min, max);
   const activeRow = rows[active];
   const labelIndexes = rows.length <= 2
@@ -97,6 +105,7 @@ export function EquityChart({
   const described = strategies
     .map((strategy) => `${strategy.label} ends at ${formatHkd(endingEquity(rows, strategy.id))}`)
     .join(". ");
+  const showGate = gateFlat.length > 0;
 
   function selectAt(clientX: number, width: number, left: number) {
     if (width <= 0 || rows.length === 0) return;
@@ -115,6 +124,7 @@ export function EquityChart({
             <span>{strategy.label}</span>
           </li>
         ))}
+        {showGate ? <li className="text-ink-soft">Fine dash: gate filtered</li> : null}
       </ul>
       <div className="flex gap-2">
         <div className="flex h-64 w-14 shrink-0 flex-col justify-between text-right text-xs text-ink-soft sm:h-80" aria-hidden="true">
@@ -127,7 +137,7 @@ export function EquityChart({
           preserveAspectRatio="none"
           className="h-64 w-full sm:h-80"
           role="img"
-          aria-label={`Equity in HKD over past draws. ${described}`}
+          aria-label={`Equity in HKD over past draws. ${described}${showGate ? " Fine dashes are the gate-filtered series." : ""}`}
           onPointerDown={(event) => {
             const rect = event.currentTarget.getBoundingClientRect();
             selectAt(event.clientX, rect.width, rect.left);
@@ -183,6 +193,20 @@ export function EquityChart({
               />
             );
           })}
+          {showGate ? gateSeries.map(({ strategy, values }) => (
+            <path
+              key={`${strategy.id}-gate`}
+              d={linePath(values, min, max)}
+              fill="none"
+              stroke={`var(--tone-${strategy.tone})`}
+              strokeWidth={2}
+              strokeDasharray="2 3"
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              opacity={0.85}
+              vectorEffect="non-scaling-stroke"
+            />
+          )) : null}
           <line
             x1={xAt(active, rows.length)}
             x2={xAt(active, rows.length)}

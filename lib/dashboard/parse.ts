@@ -2,7 +2,12 @@ import type { ScheduledDraw } from "@/lib/mark-six/types";
 import { presentLabel } from "@/lib/dashboard/format";
 import type {
   BallGroup,
+  CrowdShare,
+  DrawGate,
   EquityPoint,
+  ExpectedReturn,
+  GateAction,
+  GateSeries,
   HotColdView,
   MoneyStats,
   NormalizedBacktest,
@@ -249,6 +254,100 @@ function drawLabelFrom(value: unknown): string | null {
   return firstString(value, ["drawNo", "label", "drawId", "id"]);
 }
 
+const EMPTY_RETURN: ExpectedReturn = { ratio: null, payoutHkd: null, perHundredHkd: null };
+
+/** A figure above 3 is a percent (54 → 0.54). Real ratios on this game stay near 1. */
+function ratioOrPercent(value: number): number {
+  return Math.abs(value) > 3 ? value / 100 : value;
+}
+
+function expectedReturnFrom(record: Record<string, unknown>): ExpectedReturn {
+  const payoutHkd = firstNumber(record, ["expectedPayoutHkd", "expectedPayout", "evHkd"]);
+  const pct = firstNumber(record, ["expectedReturnPct", "returnPct", "evPct"]);
+  const rawRatio = firstNumber(record, ["expectedReturnRatio", "returnRatio", "evRatio", "expectedReturn"]);
+  const perHundredDirect = firstNumber(record, ["hkdPer100", "perHundredHkd", "expectedHkdPer100"]);
+  // Cents per HK$100 (5400 → HK$54). Cents per HK$1 (54 → HK$54), unless the figure is already in the thousands.
+  const centsPerHundred = firstNumber(record, ["centsPer100", "centsPerHkd100", "expectedCentsPer100"]);
+  const centsPerDollar = firstNumber(record, ["centsBack", "centsPerHkd", "centsOnTheDollar"]);
+
+  let ratio: number | null = null;
+  if (pct !== null) ratio = pct / 100;
+  else if (rawRatio !== null) ratio = ratioOrPercent(rawRatio);
+  else if (perHundredDirect !== null) ratio = perHundredDirect / 100;
+  else if (centsPerHundred !== null) ratio = centsPerHundred / 10000;
+  else if (centsPerDollar !== null) ratio = centsPerDollar > 500 ? centsPerDollar / 10000 : centsPerDollar / 100;
+  else if (payoutHkd !== null) {
+    const stake = firstNumber(record, ["stakeHkd", "stake"]);
+    const budget = firstNumber(record, ["budgetHkd", "budget"]);
+    const denominator = stake && stake > 0 ? stake : budget && budget > 0 ? budget : null;
+    if (denominator) ratio = payoutHkd / denominator;
+  }
+
+  const perHundredHkd = ratio !== null ? Math.round(ratio * 1000) / 10 : perHundredDirect;
+  if (ratio === null && payoutHkd === null && perHundredHkd === null) return EMPTY_RETURN;
+  return { ratio, payoutHkd, perHundredHkd };
+}
+
+function crowdFrom(record: Record<string, unknown>): CrowdShare | null {
+  const nested = isRecord(record.crowd) ? record.crowd : isRecord(record.sharing) ? record.sharing : null;
+  const crowdScore = nested
+    ? firstNumber(nested, ["crowdScore", "score", "sharingScore"])
+    : firstNumber(record, ["crowdScore", "sharingScore"]);
+  const relativeDemand = nested
+    ? firstNumber(nested, ["relativeDemand", "demand", "relativePopularity"])
+    : firstNumber(record, ["relativeDemand"]);
+  const note = nested
+    ? firstString(nested, ["note", "summary", "text"])
+    : firstString(record, ["crowdNote", "sharingNote"]);
+  if (crowdScore === null && relativeDemand === null && note === null) return null;
+  return { crowdScore, relativeDemand, note };
+}
+
+function gateAction(value: string): GateAction | null {
+  const text = value.trim().toLowerCase().replace(/[\s_]+/g, "-");
+  if (text === "skip" || text === "pass" || text === "sit" || text === "sit-out" || text === "sitout" || text === "avoid") return "skip";
+  if (text === "small" || text === "reduced" || text === "light" || text === "modest") return "small";
+  if (text === "play" || text === "bet" || text === "go") return "play";
+  return null;
+}
+
+function parseGate(value: unknown): DrawGate | null {
+  if (typeof value === "string") {
+    const action = gateAction(value);
+    return action ? { action, perHundredHkd: null, rationale: null } : null;
+  }
+  if (!isRecord(value)) return null;
+  const actionRaw = firstString(value, ["action", "decision", "recommendation", "call"]);
+  if (!actionRaw) return null;
+  const action = gateAction(actionRaw);
+  if (!action) return null;
+  const money = expectedReturnFrom(value);
+  let rationale = firstString(value, ["rationale", "reason", "note", "summary"]);
+  if (!rationale && Array.isArray(value.rationale)) {
+    const parts = value.rationale.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+    rationale = parts.length > 0 ? parts.map((part) => part.trim()).join(" ") : null;
+  }
+  return { action, perHundredHkd: money.perHundredHkd, rationale };
+}
+
+function gateFromPayload(payload: Record<string, unknown>): DrawGate | null {
+  for (const key of ["gate", "drawGate", "playGate"]) {
+    if (payload[key] != null) {
+      const gate = parseGate(payload[key]);
+      if (gate) return gate;
+    }
+  }
+  const upcoming = payload.upcomingDraw ?? payload.upcoming;
+  if (!isRecord(upcoming)) return null;
+  for (const key of ["gate", "drawGate", "playGate"]) {
+    if (upcoming[key] != null) {
+      const gate = parseGate(upcoming[key]);
+      if (gate) return gate;
+    }
+  }
+  return null;
+}
+
 function parseStrategy(value: unknown, index: number, seen: Set<string>): NormalizedStrategy | null {
   if (!isRecord(value)) return null;
   const id = uniqueId(firstString(value, ["id", "key", "code"]) ?? "", seen, index);
@@ -274,6 +373,8 @@ function parseStrategy(value: unknown, index: number, seen: Set<string>): Normal
     probabilities: probabilitiesFrom(value.estimatedProbabilities ?? value.probabilities),
     combinationCount,
     hiddenGroupCount: Math.max(0, allGroups.length - MAX_BALL_GROUPS),
+    expectedReturn: expectedReturnFrom(value),
+    crowd: crowdFrom(value),
   };
 }
 
@@ -289,6 +390,7 @@ export function parseRecommend(value: unknown): NormalizedRecommend | null {
   return {
     drawLabel: drawLabelFrom(payload.upcomingDraw ?? payload.upcoming),
     strategies,
+    gate: gateFromPayload(payload),
   };
 }
 
@@ -302,23 +404,33 @@ function tierOrder(label: string): number {
   return match ? Number(match[1]) : 99;
 }
 
+function sumNullable(left: number | null, right: number | null): number | null {
+  if (left === null && right === null) return null;
+  return (left ?? 0) + (right ?? 0);
+}
+
 function mergeTiers(hits: readonly TierHit[]): TierHit[] {
-  const totals = new Map<string, { count: number; drawWins: number | null }>();
+  const totals = new Map<string, { count: number; drawWins: number | null; payoutHkd: number | null }>();
   for (const hit of hits) {
     const prev = totals.get(hit.label);
     if (!prev) {
-      totals.set(hit.label, { count: hit.count, drawWins: hit.drawWins });
+      totals.set(hit.label, { count: hit.count, drawWins: hit.drawWins, payoutHkd: hit.payoutHkd });
       continue;
     }
     totals.set(hit.label, {
       count: prev.count + hit.count,
-      drawWins: prev.drawWins === null && hit.drawWins === null
-        ? null
-        : (prev.drawWins ?? 0) + (hit.drawWins ?? 0),
+      drawWins: sumNullable(prev.drawWins, hit.drawWins),
+      payoutHkd: sumNullable(prev.payoutHkd, hit.payoutHkd),
     });
   }
   return [...totals.entries()]
-    .map(([label, value]) => ({ label, count: value.count, drawWins: value.drawWins, rate: null as number | null }))
+    .map(([label, value]) => ({
+      label,
+      count: value.count,
+      drawWins: value.drawWins,
+      rate: null as number | null,
+      payoutHkd: value.payoutHkd,
+    }))
     .sort((left, right) => tierOrder(left.label) - tierOrder(right.label) || left.label.localeCompare(right.label));
 }
 
@@ -334,7 +446,7 @@ function completePrizeTiers(tiers: readonly TierHit[], drawCount: number | null)
   const complete = [1, 2, 3, 4, 5, 6, 7].map((tier) => {
     const label = divisionName(tier);
     const existing = byLabel.get(label);
-    return existing ?? { label, count: 0, drawWins: 0, rate: drawCount && drawCount > 0 ? 0 : null };
+    return existing ?? { label, count: 0, drawWins: 0, rate: drawCount && drawCount > 0 ? 0 : null, payoutHkd: null };
   });
   return withTierRates(complete, drawCount);
 }
@@ -355,7 +467,8 @@ function parseTierValue(value: unknown): TierHit[] {
       const tier = firstNumber(item, ["tier", "division", "prize"]);
       const label = firstString(item, ["label", "name", "way"]) ?? (tier !== null ? divisionName(tier) : null);
       const drawWins = firstNumber(item, ["drawWins", "draws", "drawCount"]);
-      return label ? [{ label: presentLabel(label), count, drawWins, rate: null }] : [];
+      const payoutHkd = firstNumber(item, ["payoutHkd", "payout", "returnedHkd"]);
+      return label ? [{ label: presentLabel(label), count, drawWins, rate: null, payoutHkd }] : [];
     });
   }
   if (!isRecord(value)) return [];
@@ -371,7 +484,8 @@ function parseTierValue(value: unknown): TierHit[] {
       ? divisionName(numeric)
       : presentLabel(key);
     const drawWins = isRecord(raw) ? firstNumber(raw, ["drawWins", "draws", "drawCount"]) : null;
-    return [{ label, count, drawWins, rate: null }];
+    const payoutHkd = isRecord(raw) ? firstNumber(raw, ["payoutHkd", "payout", "returnedHkd"]) : null;
+    return [{ label, count, drawWins, rate: null, payoutHkd }];
   });
 }
 
@@ -383,12 +497,16 @@ function tiersFrom(summary: Record<string, unknown>): TierHit[] {
     if (counts.length > 0 || drawWins.length > 0) {
       const drawMap = new Map(drawWins.map((tier) => [tier.label, tier.count]));
       const countMap = new Map(counts.map((tier) => [tier.label, tier.count]));
+      const payoutFromCounts = new Map(counts.flatMap((tier) => (
+        tier.payoutHkd === null ? [] : [[tier.label, tier.payoutHkd] as const]
+      )));
       const labels = new Set([...countMap.keys(), ...drawMap.keys()]);
       return mergeTiers([...labels].map((label) => ({
         label,
         count: countMap.get(label) ?? 0,
         drawWins: drawMap.has(label) ? (drawMap.get(label) ?? 0) : null,
         rate: null,
+        payoutHkd: payoutFromCounts.get(label) ?? null,
       })));
     }
   }
@@ -400,9 +518,62 @@ function tiersFrom(summary: Record<string, unknown>): TierHit[] {
   const direct = Object.entries(summary).flatMap(([key, raw]) => {
     if (typeof raw !== "number" || !Number.isFinite(raw)) return [];
     const label = tierLabelForKey(key);
-    return label ? [{ label, count: raw, drawWins: null, rate: null }] : [];
+    return label ? [{ label, count: raw, drawWins: null, rate: null, payoutHkd: null }] : [];
   });
   return mergeTiers(direct);
+}
+
+function readPayoutMap(value: unknown): Map<string, number> {
+  const map = new Map<string, number>();
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (!isRecord(item)) continue;
+      const payout = firstNumber(item, ["payoutHkd", "payout", "returnedHkd", "amountHkd"]);
+      if (payout === null) continue;
+      const tier = firstNumber(item, ["tier", "division", "prize"]);
+      const label = firstString(item, ["label", "name"]) ?? (tier !== null ? divisionName(tier) : null);
+      if (label) map.set(presentLabel(label), payout);
+    }
+    return map;
+  }
+  if (!isRecord(value)) return map;
+  for (const [key, raw] of Object.entries(value)) {
+    const payout = typeof raw === "number" && Number.isFinite(raw)
+      ? raw
+      : isRecord(raw)
+        ? firstNumber(raw, ["payoutHkd", "payout", "returnedHkd", "amountHkd"])
+        : null;
+    if (payout === null) continue;
+    const numeric = Number(key);
+    const label = Number.isInteger(numeric) && numeric >= 1 && numeric <= 7
+      ? divisionName(numeric)
+      : presentLabel(key);
+    map.set(label, payout);
+  }
+  return map;
+}
+
+function withPayouts(tiers: readonly TierHit[], summary: Record<string, unknown>): TierHit[] {
+  const sources: unknown[] = [summary.payoutByTier, summary.tierPayouts, summary.returnsByTier];
+  if (isRecord(summary.winWays)) {
+    sources.push(summary.winWays.payoutByTier, summary.winWays.tierPayouts);
+  }
+  let next = [...tiers];
+  for (const source of sources) {
+    if (source == null) continue;
+    const payouts = readPayoutMap(source);
+    if (payouts.size === 0) continue;
+    const seen = new Set(next.map((tier) => tier.label));
+    next = next.map((tier) => {
+      const payout = payouts.get(tier.label);
+      return payout === undefined ? tier : { ...tier, payoutHkd: payout };
+    });
+    for (const [label, payoutHkd] of payouts) {
+      if (seen.has(label)) continue;
+      next.push({ label, count: 0, drawWins: null, rate: null, payoutHkd });
+    }
+  }
+  return next;
 }
 
 function parsePoint(value: unknown, index: number): EquityPoint | null {
@@ -416,6 +587,16 @@ function parsePoint(value: unknown, index: number): EquityPoint | null {
   if (!drawId && !drawDate) return null;
   if (equity === null && stake === null && payout === null && pnl === null) return null;
   return { drawId: drawId || `point-${index}`, drawDate, stake, payout, pnl, equity };
+}
+
+function pointsFrom(value: unknown): EquityPoint[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .flatMap((item, index) => {
+      const point = parsePoint(item, index);
+      return point ? [point] : [];
+    })
+    .sort((left, right) => left.drawDate.localeCompare(right.drawDate) || left.drawId.localeCompare(right.drawId));
 }
 
 function curveStats(points: readonly EquityPoint[]): MoneyStats {
@@ -461,7 +642,7 @@ function curveStats(points: readonly EquityPoint[]): MoneyStats {
 }
 
 function applySummary(stats: MoneyStats, summary: unknown): { stats: MoneyStats; tiers: TierHit[] } {
-  if (!isRecord(summary)) return { stats, tiers: completePrizeTiers([], stats.drawCount) };
+  if (!isRecord(summary)) return { stats, tiers: [] };
   const next: MoneyStats = { ...stats };
   const net = firstNumber(summary, ["netPnlHkd", "netPnl", "totalPnlHkd", "totalPnl", "pnlHkd", "profitHkd", "profit"]);
   const stake = firstNumber(summary, ["totalStakeHkd", "totalStake", "stakeHkd", "stakedHkd"]);
@@ -498,7 +679,54 @@ function applySummary(stats: MoneyStats, summary: unknown): { stats: MoneyStats;
     next.roi = next.netPnlHkd / next.totalStakeHkd;
   }
   if (used) next.source = "summary";
-  return { stats: next, tiers: completePrizeTiers(tiersFrom(summary), next.drawCount) };
+  const parsed = withPayouts(tiersFrom(summary), summary);
+  const tiers = parsed.length > 0 ? completePrizeTiers(parsed, next.drawCount) : [];
+  return { stats: next, tiers };
+}
+
+const GATE_SERIES_KEYS = ["gateFiltered", "gatedEquityCurve", "gateEquityCurve", "filteredEquityCurve", "withGate", "gateSeries", "filteredBacktest"] as const;
+
+function gateNode(record: Record<string, unknown>): unknown {
+  for (const key of GATE_SERIES_KEYS) {
+    if (record[key] != null) return record[key];
+  }
+  if (isRecord(record.series)) {
+    for (const key of ["gateFiltered", "gated", "filtered", "withGate"] as const) {
+      if (record.series[key] != null) return record.series[key];
+    }
+  }
+  if (isRecord(record.summary)) {
+    for (const key of ["gateFiltered", "gated", "withGate", "filtered"] as const) {
+      const nested = record.summary[key];
+      if (Array.isArray(nested) || isRecord(nested)) return nested;
+    }
+  }
+  return null;
+}
+
+function skippedDrawsFrom(record: Record<string, unknown>): number | null {
+  return firstNumber(record, ["skippedDraws", "drawsSkipped", "skipped", "skipCount"]);
+}
+
+function parseGateSeries(value: unknown): GateSeries | null {
+  if (Array.isArray(value)) {
+    const points = pointsFrom(value);
+    if (points.length === 0) return null;
+    return { points, stats: curveStats(points), skippedDraws: null };
+  }
+  if (!isRecord(value)) return null;
+  const points = pointsFrom(value.equityCurve ?? value.curve ?? value.points);
+  const summary = isRecord(value.summary) ? value.summary : points.length > 0 ? null : value;
+  const applied = applySummary(curveStats(points), summary);
+  const skipped = skippedDrawsFrom(value) ?? (isRecord(value.summary) ? skippedDrawsFrom(value.summary) : null);
+  const { stats } = applied;
+  const useful = points.length > 0
+    || skipped !== null
+    || stats.roi !== null
+    || stats.netPnlHkd !== null
+    || stats.totalStakeHkd !== null;
+  if (!useful) return null;
+  return { points, stats, skippedDraws: skipped };
 }
 
 function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>): NormalizedBacktest | null {
@@ -507,12 +735,7 @@ function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>)
   if (!Array.isArray(curve) && !isRecord(value.summary)) return null;
   const id = uniqueId(firstString(value, ["id", "key", "code"]) ?? "", seen, index);
   const label = presentLabel(firstString(value, ["label", "name", "title"]) ?? id);
-  const points = (Array.isArray(curve) ? curve : [])
-    .flatMap((item, pointIndex) => {
-      const point = parsePoint(item, pointIndex);
-      return point ? [point] : [];
-    })
-    .sort((left, right) => left.drawDate.localeCompare(right.drawDate) || left.drawId.localeCompare(right.drawId));
+  const points = pointsFrom(curve);
   const applied = applySummary(curveStats(points), value.summary);
   let payoutDraws = 0;
   let payoutKnown = false;
@@ -530,6 +753,7 @@ function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>)
     tiers: applied.tiers,
     payoutDraws,
     payoutKnown,
+    gateSeries: parseGateSeries(gateNode(value)),
   };
 }
 

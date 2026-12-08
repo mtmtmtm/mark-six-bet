@@ -2,13 +2,17 @@
 
 import type { CSSProperties } from "react";
 import { NumberGroups } from "@/components/dashboard/balls";
-import { formatCount, formatHkd, formatPct, formatRatePct, resultWord, TONE_NAME } from "@/lib/dashboard/format";
+import { formatCount, formatHkd, formatPct, formatPerHundred, resultWord, TONE_NAME } from "@/lib/dashboard/format";
+import { allBelowStake, leastNegativeId, returnBands, returnGloss } from "@/lib/dashboard/returns";
 import type {
+  CrowdShare,
+  ExpectedReturn,
   LoadState,
   NormalizedBacktest,
   NormalizedRecommend,
   NormalizedStrategy,
   ProbabilityItem,
+  ReturnBand,
   TierHit,
   Tone,
 } from "@/lib/dashboard/types";
@@ -50,36 +54,92 @@ function recordError(code: number | "network" | "shape"): string {
   return `Model record status ${code}.`;
 }
 
-function PrizeWinTable({ tiers }: { tiers: readonly TierHit[] }) {
-  if (tiers.length === 0) return null;
+function bandFigure(band: ReturnBand): string {
+  const wins = band.drawWins !== null
+    ? `${band.drawWins.toLocaleString("en-HK")} ${band.drawWins === 1 ? "draw" : "draws"}`
+    : `${band.count.toLocaleString("en-HK")} ${band.count === 1 ? "line" : "lines"}`;
+  return band.payoutHkd === null ? wins : `${wins} · ${formatHkd(band.payoutHkd)}`;
+}
+
+function BandSplit({ tiers }: { tiers: readonly TierHit[] }) {
+  const bands = returnBands(tiers);
+  if (!bands) {
+    return <p className="mt-3 text-[0.65rem] leading-snug text-ink-soft">Prize split not in this record.</p>;
+  }
   return (
     <div className="mt-3">
-      <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Wins by prize</p>
-      <table className="prize-sheet mt-1.5 w-full text-xs">
-        <caption className="sr-only">Win count and win rate by prize division</caption>
-        <thead>
-          <tr>
-            <th scope="col" className="text-left">Prize</th>
-            <th scope="col" className="text-right">Wins</th>
-            <th scope="col" className="text-right">Rate</th>
-          </tr>
-        </thead>
-        <tbody>
-          {tiers.map((tier) => {
-            const wins = tier.drawWins ?? tier.count;
-            return (
-              <tr key={tier.label}>
-                <th scope="row" className="font-medium text-ink">{tier.label.replace(" prize", "")}</th>
-                <td className="num text-right">{wins.toLocaleString("en-HK", { maximumFractionDigits: 0 })}</td>
-                <td className="num text-right">{formatRatePct(tier.rate)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Where wins landed</p>
+      <dl className="mt-1.5 space-y-1 text-xs">
+        {bands.map((band) => (
+          <div key={band.id} className="flex justify-between gap-3">
+            <dt className="font-medium text-ink">{band.label}</dt>
+            <dd className="num text-right">{bandFigure(band)}</dd>
+          </div>
+        ))}
+      </dl>
       <p className="mt-1 text-[0.65rem] leading-snug text-ink-soft">
-        Wins = draws with that division. Rate = wins ÷ draws played.
+        7th, then 4th–6th, then 1st–3rd. A draw that hits two prizes in a group is counted twice.
       </p>
+    </div>
+  );
+}
+
+function formatCrowdScore(value: number): string {
+  if (value >= 0 && value <= 1) return `${Math.round(value * 100)}%`;
+  return value.toLocaleString("en-HK", { maximumFractionDigits: 2 });
+}
+
+function formatDemand(value: number): string {
+  const digits = Math.abs(value) >= 10 ? 1 : 2;
+  const text = value.toLocaleString("en-HK", { maximumFractionDigits: digits });
+  return value > 0 && value < 10 ? `${text}×` : text;
+}
+
+function CrowdNote({ crowd }: { crowd: CrowdShare }) {
+  const parts = [
+    crowd.crowdScore !== null ? `Crowd ${formatCrowdScore(crowd.crowdScore)}` : null,
+    crowd.relativeDemand !== null ? `Relative demand ${formatDemand(crowd.relativeDemand)}` : null,
+  ].filter((part): part is string => part !== null);
+  return (
+    <p className="mt-2 text-xs leading-snug text-ink-soft">
+      {parts.length > 0 ? <span className="num text-ink">{parts.join(" · ")}. </span> : null}
+      Odds unchanged — a sharing prior, not a change in the chance of a win.
+      {crowd.note ? ` ${crowd.note}` : ""}
+    </p>
+  );
+}
+
+function ReturnHero({ expected, leastNegative }: { expected: ExpectedReturn; leastNegative: boolean }) {
+  const gloss = returnGloss(expected.ratio);
+  if (expected.perHundredHkd === null && expected.payoutHkd === null) {
+    return <p className="mt-3 text-sm text-ink-soft">Expected return not in this plan.</p>;
+  }
+  return (
+    <div className="mt-3">
+      {expected.perHundredHkd !== null ? (
+        <>
+          <p className="num font-display text-3xl leading-none tracking-tight" style={{ color: "var(--tone)" }}>
+            {formatPerHundred(expected.perHundredHkd)}
+          </p>
+          <p className="mt-1 text-xs text-ink-soft">Expected back per HK$100</p>
+        </>
+      ) : (
+        <>
+          <p className="num font-display text-3xl leading-none tracking-tight" style={{ color: "var(--tone)" }}>
+            {formatHkd(expected.payoutHkd)}
+          </p>
+          <p className="mt-1 text-xs text-ink-soft">Expected back on this stake</p>
+        </>
+      )}
+      {gloss ? (
+        <p className="mt-1 text-xs leading-snug">
+          {gloss}
+          {leastNegative ? " · Least negative" : ""}
+        </p>
+      ) : null}
+      {expected.perHundredHkd !== null && expected.payoutHkd !== null ? (
+        <p className="mt-1 text-xs text-ink-soft">About {formatHkd(expected.payoutHkd)} back on this stake</p>
+      ) : null}
     </div>
   );
 }
@@ -87,9 +147,11 @@ function PrizeWinTable({ tiers }: { tiers: readonly TierHit[] }) {
 function ApproachColumn({
   strategy,
   track,
+  leastNegative,
 }: {
   strategy: NormalizedStrategy;
   track: NormalizedBacktest | null;
+  leastNegative: boolean;
 }) {
   const featured = featuredProbability(strategy);
   const word = track ? resultWord(track.stats.netPnlHkd) : null;
@@ -105,15 +167,17 @@ function ApproachColumn({
       <header className="border-b border-line pb-3">
         <p className="text-[0.65rem] font-semibold tracking-[0.16em] text-ink-soft uppercase">{TONE_NAME[strategy.tone]}</p>
         <h2 className="mt-1 font-display text-xl leading-tight tracking-tight sm:text-2xl">{strategy.label}</h2>
-        {featured ? (
-          <p className="num mt-3 font-display text-3xl leading-none tracking-tight" style={{ color: `var(--tone-${strategy.tone})` }}>
-            {featured.display}
-          </p>
-        ) : null}
-        {featured ? <p className="mt-1 text-xs text-ink-soft">{featured.label}</p> : null}
+        <ReturnHero expected={strategy.expectedReturn} leastNegative={leastNegative} />
       </header>
 
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+        {featured ? (
+          <div>
+            <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Objective</p>
+            <p className="num font-semibold">{featured.display}</p>
+            <p className="text-[0.65rem] text-ink-soft">{featured.label}</p>
+          </div>
+        ) : null}
         {strategy.combinationCount !== null ? (
           <div>
             <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Lines</p>
@@ -136,6 +200,7 @@ function ApproachColumn({
 
       {strategy.planText ? <p className="mt-3 text-sm leading-snug text-ink-soft">{strategy.planText}</p> : null}
       {rationale ? <p className="mt-2 text-sm leading-snug">{rationale}</p> : null}
+      {strategy.tone === "jackpot" && strategy.crowd ? <CrowdNote crowd={strategy.crowd} /> : null}
 
       <div className="mt-3 min-h-0 flex-1">
         <NumberGroups groups={strategy.groups.slice(0, 4)} hiddenCount={strategy.hiddenGroupCount + Math.max(0, strategy.groups.length - 4)} compact />
@@ -162,7 +227,7 @@ function ApproachColumn({
               <dd className="num">{formatHkd(track.stats.totalPayoutHkd)}</dd>
             </div>
           </dl>
-          <PrizeWinTable tiers={track.tiers} />
+          <BandSplit tiers={track.tiers} />
         </footer>
       ) : null}
     </article>
@@ -184,6 +249,8 @@ export function ApproachColumns({
   const tracks = backtest.status === "ready" ? backtest.data : [];
   const byId = new Map(tracks.map((track) => [track.id, track]));
   const loading = recommend.status === "loading" || backtest.status === "loading";
+  const bestId = leastNegativeId(strategies);
+  const belowStake = allBelowStake(strategies);
 
   return (
     <section id="plans" className="scroll-mt-4" aria-busy={loading || undefined}>
@@ -197,6 +264,12 @@ export function ApproachColumns({
           <h1 className="font-display text-2xl tracking-tight sm:text-3xl">
             Three ways to spend {formatHkd(budget)}
           </h1>
+          {belowStake ? (
+            <p className="mt-1 max-w-xl text-sm text-ink-soft">
+              Every approach expects less back than it stakes.
+              {bestId ? " Least negative is still a loss." : ""}
+            </p>
+          ) : null}
         </div>
         {(recommend.status === "error" || backtest.status === "error") ? (
           <button type="button" className="stepper" onClick={onRetry}>
@@ -238,7 +311,12 @@ export function ApproachColumns({
       {strategies.length > 0 ? (
         <div className="grid gap-3 lg:grid-cols-3 lg:items-stretch">
           {strategies.map((strategy) => (
-            <ApproachColumn key={strategy.id} strategy={strategy} track={byId.get(strategy.id) ?? null} />
+            <ApproachColumn
+              key={strategy.id}
+              strategy={strategy}
+              track={byId.get(strategy.id) ?? null}
+              leastNegative={strategy.id === bestId}
+            />
           ))}
         </div>
       ) : null}
