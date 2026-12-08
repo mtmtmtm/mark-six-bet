@@ -1,0 +1,119 @@
+import type { ScheduledDraw } from "@/lib/mark-six/types";
+
+export type Tone = "jackpot" | "any" | "even" | "other";
+
+export interface ScheduleResponse {
+  schedule: ScheduledDraw[];
+  timeZone: string;
+  lastScrapeAt: string;
+}
+
+export interface PrizeView {
+  drawId: string | null;
+  drawNo: string | null;
+  drawAt: string | null;
+  amountHkd: number | null;
+  jackpotHkd: number | null;
+  currency: string;
+  basis: string;
+}
+
+export interface NumberCount {
+  number: number;
+  count: number;
+}
+
+export interface HotColdView {
+  window: number;
+  drawCount: number;
+  includeSpecial: boolean;
+  hot: NumberCount[];
+  cold: NumberCount[];
+}
+
+export interface PublicDesk {
+  schedule: ScheduleResponse | null;
+  prize: PrizeView | null;
+  hotCold: HotColdView | null;
+  notice: string | null;
+}
+
+export interface BallGroup {
+  label: string | null;
+  balls: number[];
+}
+
+export interface StakeSlice {
+  label: string;
+  stakeHkd: number;
+}
+
+export interface ProbabilityItem {
+  label: string;
+  display: string;
+}
+
+export interface NormalizedStrategy {
+  id: string;
+  label: string;
+  tone: Tone;
+  budgetHkd: number | null;
+  rationale: string | null;
+  planText: string | null;
+  groups: BallGroup[];
+  stakes: StakeSlice[];
+  probabilities: ProbabilityItem[];
+  combinationCount: number | null;
+  hiddenGroupCount: number;
+}
+
+export interface NormalizedRecommend {
+  drawLabel: string | null;
+  strategies: NormalizedStrategy[];
+}
+
+export interface EquityPoint {
+  drawId: string;
+  drawDate: string;
+  stake: number | null;
+  payout: number | null;
+  pnl: number | null;
+  equity: number | null;
+}
+
+export interface TierHit {
+  label: string;
+  count: number;
+}
+
+export interface MoneyStats {
+  netPnlHkd: number | null;
+  totalStakeHkd: number | null;
+  totalPayoutHkd: number | null;
+  endingEquityHkd: number | null;
+  source: "summary" | "curve";
+}
+
+export interface NormalizedBacktest {
+  id: string;
+  label: string;
+  tone: Tone;
+  points: EquityPoint[];
+  stats: MoneyStats;
+  tiers: TierHit[];
+  payoutDraws: number;
+  payoutKnown: boolean;
+}
+
+export type LoadFailure = number | "network" | "shape";
+
+export type LoadState<T> =
+  | { status: "loading" }
+  | { status: "error"; code: LoadFailure }
+  | { status: "ready"; data: T };
+
+export interface AlignedRow {
+  drawId: string;
+  drawDate: string;
+  byId: Record<string, EquityPoint | undefined>;
+}
