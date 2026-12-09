@@ -70,6 +70,78 @@ export function lowDemandBand<T>(candidates: readonly { item: T; demand: number 
   return candidates.filter((candidate) => candidate.demand <= limit);
 }
 
+/** Low / mid / high thirds of the 1–49 board, for spectrum-aware banker picks. */
+export const SPECTRUM_THIRDS = [
+  { min: 1, max: 16 },
+  { min: 17, max: 32 },
+  { min: 33, max: 49 },
+] as const;
+
+export function spectrumThird(ball: number): number {
+  if (ball <= 16) return 0;
+  if (ball <= 32) return 1;
+  return 2;
+}
+
+export function decadeOf(ball: number): number {
+  return Math.floor((ball - 1) / 10);
+}
+
+/**
+ * Sample `count` balls from a weighted pool, seeding one ball from each
+ * spectrum third that still has candidates, then filling with weights that
+ * down-rank already-heavy decades and thirds. Stays inside the caller's pool
+ * (usually a low-demand shortlist); does not change win odds.
+ */
+export function sampleSpreadBankers(
+  pool: readonly { id: number; weight: number }[],
+  count: number,
+  rng: () => number,
+): number[] {
+  const remaining = pool.map((item) => ({ ...item }));
+  const selected: number[] = [];
+
+  const takeWeighted = (candidates: { id: number; weight: number }[]) => {
+    if (candidates.length === 0) return;
+    const [picked] = sampleWeightedWithoutReplacement(candidates, 1, rng);
+    const index = remaining.findIndex((item) => item.id === picked);
+    if (index >= 0) remaining.splice(index, 1);
+    selected.push(picked);
+  };
+
+  // Shuffle third order so seeding is not always low→mid→high.
+  const thirdOrder = [0, 1, 2];
+  for (let index = thirdOrder.length - 1; index > 0; index--) {
+    const swap = Math.floor(rng() * (index + 1));
+    [thirdOrder[index], thirdOrder[swap]] = [thirdOrder[swap], thirdOrder[index]];
+  }
+  for (const third of thirdOrder) {
+    if (selected.length >= count) break;
+    const { min, max } = SPECTRUM_THIRDS[third];
+    const candidates = remaining.filter((item) => item.id >= min && item.id <= max);
+    takeWeighted(candidates);
+  }
+
+  while (selected.length < count && remaining.length > 0) {
+    const decadeCounts = new Map<number, number>();
+    const thirdCounts = [0, 0, 0];
+    for (const ball of selected) {
+      decadeCounts.set(decadeOf(ball), (decadeCounts.get(decadeOf(ball)) ?? 0) + 1);
+      thirdCounts[spectrumThird(ball)]++;
+    }
+    const reweighted = remaining.map((item) => {
+      const decadeLoad = decadeCounts.get(decadeOf(item.id)) ?? 0;
+      const thirdLoad = thirdCounts[spectrumThird(item.id)];
+      // Prefer emptier thirds/decades; keep demand weight as the base.
+      const spread = 1 / (1 + 2 * decadeLoad + 1.5 * thirdLoad);
+      return { id: item.id, weight: Math.max(item.weight, 1e-12) * spread };
+    });
+    takeWeighted(reweighted);
+  }
+
+  return selected;
+}
+
 /**
  * Ball order for low-crowd lines under a fitted crowd model (least crowded
  * first). The first `greedyPositions` balls are picked one at a time to keep

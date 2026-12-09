@@ -16,7 +16,7 @@ import {
 } from "./crowd";
 import { TOTAL_LINES } from "./combinatorics";
 import { DEFAULT_PRIZE_TABLE, lineTierProbabilities, mulberry32 } from "./probability";
-import { LOW_DEMAND_BAND, createRng, hashSeed, lowDemandBand, weightedSample } from "./numbers";
+import { LOW_DEMAND_BAND, createRng, hashSeed, lowDemandBand, sampleSpreadBankers, spectrumThird, weightedSample } from "./numbers";
 import { recommend } from "./recommend";
 import { portfolioCrowd, type FirstPrizeSharingAssumptions } from "./sharing";
 import { STRATEGY_IDS, buildPortfolio, jackpotTickets, strategyProbabilities } from "./strategies";
@@ -233,6 +233,18 @@ describe("jackpot samples the low-demand band", () => {
         assert.equal(lines.length, Math.floor(budget / 5));
       }
     }
+  });
+
+  it("spreads bankers across low/mid/high thirds instead of one high block", () => {
+    const thirdsHit = (bankers: number[]) => new Set(bankers.map(spectrumThird)).size;
+    for (const seed of seeds) {
+      const [ticket] = jackpotTickets(70, model, seed);
+      assert.ok(thirdsHit(ticket.bankers) >= 2, `seed ${seed} bankers ${ticket.bankers.join(",")} only cover one third`);
+    }
+    // Helper: with equal weights in every third, five picks cover all three thirds.
+    const flat = Array.from({ length: 49 }, (_, index) => ({ id: index + 1, weight: 1 }));
+    const covered = new Set(sampleSpreadBankers(flat, 5, createRng(9)).map(spectrumThird));
+    assert.equal(covered.size, 3);
   });
 });
 

@@ -2,7 +2,7 @@ import { BALL_COUNT, FULL_UNIT_HKD, LINE_SIZE, PARTIAL_UNIT_HKD, type EntryKind 
 import { hotToCold } from "../analysis/frequency";
 import { choose } from "./combinatorics";
 import { PRIOR_CROWD_MODEL, relativeDemand, type CrowdModel } from "./crowd";
-import { LOW_DEMAND_BAND, LOW_DEMAND_SLACK, balancedOrder, byRank, createRng, dealIntoGroups, lowCrowdOrder, sampleWeightedWithoutReplacement } from "./numbers";
+import { LOW_DEMAND_BAND, LOW_DEMAND_SLACK, balancedOrder, byRank, createRng, dealIntoGroups, lowCrowdOrder, sampleSpreadBankers, sampleWeightedWithoutReplacement } from "./numbers";
 import { DEFAULT_PRIZE_TABLE, evaluatePortfolio } from "./probability";
 import type { PortfolioProbabilities, PrizeTable, StrategyId, Ticket } from "./types";
 
@@ -16,8 +16,8 @@ export const STRATEGY_IDS: readonly StrategyId[] = ["jackpot", "anyPrize", "brea
 export const STRATEGIES: Record<StrategyId, { label: string; objective: string; structure: string }> = {
   jackpot: {
     label: "Maximize 1st prize",
-    objective: "Maximize P(1st prize) by buying as many distinct six-number lines as the budget allows, sampled from a low-demand band so a win is shared with fewer players.",
-    structure: "HK$5 partial-unit banker entries (no duplicate lines) sampled from a low-demand band of near-tied lines, weighted toward lower crowd demand, so a win would be shared with fewer players. Birthday and month numbers, runs and 8s stay soft crowd features. Odds are unchanged.",
+    objective: "Maximize P(1st prize) by buying as many distinct six-number lines as the budget allows, sampled from a low-demand band and spread across the 1–49 board so a win is shared with fewer players.",
+    structure: "HK$5 partial-unit banker entries (no duplicate lines) sampled from a low-demand band, with bankers seeded across low/mid/high thirds so they are not one high-number block. Birthday and month numbers, runs and 8s stay soft crowd features. Odds are unchanged.",
   },
   anyPrize: {
     label: "Maximize any prize",
@@ -55,19 +55,22 @@ function fallbackBankers(order: readonly number[], tickets: readonly Ticket[]): 
   }
 }
 
+/** Prefer a wider low-demand shortlist so each spectrum third still has candidates. */
+const JACKPOT_SHORTLIST = 30;
+
 export function jackpotTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROWD_MODEL, seed = 0): Ticket[] {
   const lines = Math.floor(budgetHkd / PARTIAL_UNIT_HKD);
   if (lines < 2) return [];
   const ticketCount = Math.ceil(lines / MAX_LEGS_WITH_FIVE_BANKERS);
-  const order = lowCrowdOrder(crowd);
-  const shortlist = order.slice(0, 20).map((ball) => ({ id: ball, weight: 1 / relativeDemand(crowd, [ball]) }));
+  const order = lowCrowdOrder(crowd, JACKPOT_SHORTLIST);
+  const shortlist = order.slice(0, JACKPOT_SHORTLIST).map((ball) => ({ id: ball, weight: 1 / relativeDemand(crowd, [ball]) }));
   const tickets: Ticket[] = [];
   for (let ticketIndex = 0; ticketIndex < ticketCount; ticketIndex++) {
     const rng = createRng(seed + ticketIndex * 9973);
     const legCount = Math.floor(lines / ticketCount) + (ticketIndex < lines % ticketCount ? 1 : 0);
-    let bankers = sampleWeightedWithoutReplacement(shortlist, 5, rng);
+    let bankers = sampleSpreadBankers(shortlist, 5, rng);
     for (let attempt = 0; attempt < 32 && !distinctBankerSet(bankers, tickets); attempt++) {
-      bankers = sampleWeightedWithoutReplacement(shortlist, 5, rng);
+      bankers = sampleSpreadBankers(shortlist, 5, rng);
     }
     if (!distinctBankerSet(bankers, tickets)) bankers = fallbackBankers(order, tickets);
 
