@@ -46,7 +46,7 @@ Invalid recognized query parameters return HTTP 400. Use the sync CLI to publish
 
 ## Deploy on Vercel
 
-Import the repository as a Next.js project and use Node.js 24.x and the default install and build commands. The web app reads the committed JSON snapshot in both environments. Vercel's read-only function filesystem bundles the snapshot at build time and needs no SQLite native runtime or database credentials. To publish updated data, run `npm run sync` locally, commit `data/mark-six.json`, and redeploy. [Vercel function runtimes](https://vercel.com/docs/functions/runtimes)
+Import the repository as a Next.js project and use Node.js 24.x and the default install and build commands. The web app reads the committed JSON snapshot in both environments. Vercel's read-only function filesystem bundles the snapshot at build time and needs no SQLite native runtime or database credentials. A GitHub Action (`.github/workflows/sync-mark-six.yml`) runs `npm run sync -- --force` every day at 10:00 HKT, commits `data/mark-six.json` when it changes, and pushes so Vercel redeploys. You can also trigger it from the Actions tab, or run `npm run sync` locally and commit the snapshot by hand. [Vercel function runtimes](https://vercel.com/docs/functions/runtimes)
 
 ## Dashboard
 
