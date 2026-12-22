@@ -1,5 +1,5 @@
 {
-  "meta": {"lastScrapeAt":"2026-12-21T08:00:52.595Z","source":"https://info.cld.hkjc.com/graphql/base/"},
+  "meta": {"lastScrapeAt":"2026-12-22T08:08:22.138Z","source":"https://info.cld.hkjc.com/graphql/base/"},
   "draws": [
     {"id":"2026-134","drawNo":"26/134","drawDate":"2026-12-19","numbers":[4,18,19,38,39,42],"specialNumber":17,"turnoverHkd":39626510,"prizes":[{"tier":1,"unitPrizeHkd":8000000,"winningUnits":0.5},{"tier":2,"unitPrizeHkd":980400,"winningUnits":1.5},{"tier":3,"unitPrizeHkd":58970,"winningUnits":66.5},{"tier":4,"unitPrizeHkd":9600,"winningUnits":201.5},{"tier":5,"unitPrizeHkd":640,"winningUnits":3399.7},{"tier":6,"unitPrizeHkd":320,"winningUnits":4380.5},{"tier":7,"unitPrizeHkd":40,"winningUnits":60157.3}],"isSnowball":false,"snowballCode":null,"snowballName":null},
     {"id":"2026-133","drawNo":"26/133","drawDate":"2026-12-17","numbers":[9,35,37,42,44,46],"specialNumber":43,"turnoverHkd":54872970,"prizes":[{"tier":1,"unitPrizeHkd":20322060,"winningUnits":1},{"tier":2,"unitPrizeHkd":2216110,"winningUnits":0.5},{"tier":3,"unitPrizeHkd":73410,"winningUnits":80.5},{"tier":4,"unitPrizeHkd":9600,"winningUnits":146.5},{"tier":5,"unitPrizeHkd":640,"winningUnits":3566.5},{"tier":6,"unitPrizeHkd":320,"winningUnits":4997},{"tier":7,"unitPrizeHkd":40,"winningUnits":68788.9}],"isSnowball":false,"snowballCode":null,"snowballName":null},
