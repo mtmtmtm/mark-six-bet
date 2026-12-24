@@ -1,7 +1,7 @@
-import { BALL_COUNT, LINE_SIZE, type PrizeTier } from "../rules";
+import { BALL_COUNT, FULL_UNIT_HKD, LINE_SIZE } from "../rules";
 import type { Draw } from "../types";
 import { NON_MAIN_BALLS, TOTAL_LINES, choose } from "./combinatorics";
-import { fixedPrize, payoutFor, ticketLines, ticketTierCounts, type ExtraLocation } from "./tickets";
+import { payoutFor, ticketLines, ticketTierCounts, type ExtraLocation } from "./tickets";
 import type { PortfolioProbabilities, PrizeTable, Ticket } from "./types";
 
 /**
@@ -34,28 +34,55 @@ export function expectedPayout(tickets: readonly Ticket[], prizes: PrizeTable): 
   );
 }
 
-/**
- * Prize assumptions for forward-looking estimates: standard dividends for
- * tiers 4–7, and the median historical full-unit dividend (draws with winners)
- * for the parimutuel tiers 1–3. Tier 1 can be overridden by the published
- * first-division estimate.
- */
-export function estimatePrizeTable(draws: readonly Draw[], firstPrizeOverrideHkd?: number | null): PrizeTable {
-  const table: PrizeTable = [0, 0, 0, 0, 0, 0, 0, 0];
-  for (let tier = 1 as PrizeTier; tier <= 7; tier = (tier + 1) as PrizeTier) {
-    const fixed = fixedPrize(tier);
-    if (fixed !== null) {
-      table[tier] = fixed;
-      continue;
+// HKJC increased the Snowball deduction from this draw onwards. Allow a
+// month of draws before discarding the older, larger second and third pools.
+const NEW_POOL_RULES_FROM = "2024-05-21";
+const MIN_NEW_DRAWS = 12;
+
+/** Equivalent dividend such that P(tier) × dividend / HK$10 = paid / sales. */
+function pooledDividend(draws: readonly Draw[], tier: 2 | 3, probability: number): number {
+  let sales = 0;
+  let paid = 0;
+  let recentSales = 0;
+  let recentPaid = 0;
+  let recentCount = 0;
+  for (const draw of draws) {
+    const prize = draw.prizes.find((item) => item.tier === tier);
+    const units = prize?.winningUnits;
+    const dividend = prize?.unitPrizeHkd;
+    const turnover = draw.turnoverHkd;
+    // A known miss contributes sales and zero payout. Missing results do neither.
+    if (!turnover || turnover <= 0 || units == null || units < 0) continue;
+    if (units > 0 && (dividend == null || dividend <= 0)) continue;
+    const payout = units * (dividend ?? 0);
+    sales += turnover;
+    paid += payout;
+    if (draw.drawDate >= NEW_POOL_RULES_FROM) {
+      recentSales += turnover;
+      recentPaid += payout;
+      recentCount++;
     }
-    const values = draws
-      .map((draw) => draw.prizes.find((prize) => prize.tier === tier))
-      .filter((prize) => prize && prize.unitPrizeHkd !== null && (prize.winningUnits ?? 0) > 0)
-      .map((prize) => prize!.unitPrizeHkd as number)
-      .sort((left, right) => left - right);
-    table[tier] = values.length ? values[Math.floor(values.length / 2)] : DEFAULT_PRIZE_TABLE[tier];
   }
-  if (firstPrizeOverrideHkd) table[1] = firstPrizeOverrideHkd;
+  if (!sales) return DEFAULT_PRIZE_TABLE[tier];
+  const ratio = recentCount >= MIN_NEW_DRAWS ? recentPaid / recentSales : paid / sales;
+  return ratio * FULL_UNIT_HKD / probability;
+}
+
+/** Tiers 2–3 are effective full-unit dividends for an average line. */
+export function estimatePrizeTable(draws: readonly Draw[], firstPrizeOverrideHkd?: number | null): PrizeTable {
+  const table = [...DEFAULT_PRIZE_TABLE];
+  const probabilities = lineTierProbabilities();
+  table[2] = pooledDividend(draws, 2, probabilities[2]);
+  table[3] = pooledDividend(draws, 3, probabilities[3]);
+  if (firstPrizeOverrideHkd) {
+    table[1] = firstPrizeOverrideHkd;
+  } else {
+    const values = draws
+      .map((draw) => draw.prizes.find((prize) => prize.tier === 1 && (prize.winningUnits ?? 0) > 0)?.unitPrizeHkd)
+      .filter((value): value is number => value != null && value > 0)
+      .sort((left, right) => left - right);
+    if (values.length) table[1] = values[Math.floor(values.length / 2)];
+  }
   return table;
 }
 
