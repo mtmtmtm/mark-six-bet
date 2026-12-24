@@ -1,13 +1,13 @@
 import type { PrizeTier } from "../rules";
 import type { Draw } from "../types";
-import { chronological, mainFrequencies } from "../analysis/frequency";
+import { chronological } from "../analysis/frequency";
 import { DrawGateModel, type DrawGate } from "../draw-gate/model";
-import { crowdObservations, fitCrowdModelFromRows } from "../portfolios/crowd";
-import { estimatePrizeTable, expectedPayout } from "../portfolios/probability";
+import { crowdObservations, fitCrowdModelFromRows, type CrowdModel } from "../portfolios/crowd";
+import { DEFAULT_PRIZE_TABLE, estimatePrizeTable, expectedPayout } from "../portfolios/probability";
 import { hashSeed } from "../portfolios/numbers";
 import { STRATEGIES, STRATEGY_IDS, buildPortfolio, strategyProbabilities } from "../portfolios/strategies";
 import { emptyTierCounts, fixedPrize, scoreTicket, ticketCost, tierRecord } from "../portfolios/tickets";
-import type { PortfolioProbabilities, StrategyId, TierRecord } from "../portfolios/types";
+import type { PortfolioProbabilities, PrizeTable, StrategyId, Ticket, TierRecord } from "../portfolios/types";
 
 export interface EquityPoint {
   drawId: string;
@@ -48,8 +48,25 @@ export interface BacktestSummary {
     /** Draws with at least one winning line in each tier. */
     drawsWithTier: TierRecord;
   };
-  /** Model expectations per draw, for comparison with the realized rates. */
+  /**
+   * Model expectations per draw, for comparison with the realized rates.
+   * `payoutPerDraw` averages each draw's estimate, priced only from earlier draws.
+   */
   expected: { hitRateAny: number; hitRateBreakeven: number; payoutPerDraw: number; method: PortfolioProbabilities["method"] };
+}
+
+/**
+ * What the model expected before the draws, unlike the realized totals, which
+ * are mostly luck. Sums stake × the draw gate's `expectedReturnRatio` over the
+ * played draws, each ratio using earlier draws only. The ratio prices an
+ * average line, so low-demand tickets should do slightly better.
+ */
+export interface ExpectedReturnSummary {
+  payoutHkd: number | null;
+  /** Expected HK$ back per HK$100 staked. */
+  centsBack: number | null;
+  /** (stake − expected payout) ÷ years in the window, skipped draws included. Needs at least two draws. */
+  lossPerYearHkd: number | null;
 }
 
 export interface GateBacktestSummary {
@@ -61,6 +78,7 @@ export interface GateBacktestSummary {
   centsBack: number | null;
   skippedDraws: number;
   equityCurve: EquityPoint[];
+  expected: ExpectedReturnSummary;
 }
 
 export interface StrategyBacktest {
@@ -77,6 +95,7 @@ export interface StrategyBacktest {
 
 export interface BacktestOptions {
   budgetHkd: number;
+  /** Echoed in the result. Recent frequencies no longer choose balls. */
   window: number;
   from?: string | null;
   to?: string | null;
@@ -93,38 +112,49 @@ export interface BacktestResult {
   strategies: StrategyBacktest[];
   drawGate: {
     assumptions: string[];
-    decisions: (Pick<EquityPoint, "drawId" | "drawDate"> & Pick<DrawGate, "action" | "score">)[];
+    decisions: (Pick<EquityPoint, "drawId" | "drawDate"> & Pick<DrawGate, "action" | "score" | "expectedReturnRatio">)[];
     strategies: { id: StrategyId; alwaysPlay: GateBacktestSummary; gateFiltered: GateBacktestSummary }[];
   };
 }
 
 const round2 = (value: number) => Math.round(value * 100) / 100;
 
-/** Rebuild equity on non-skip draws; skipped draws keep stake/payout 0 and flat equity. */
-function gateFilteredPath(
+const DAY_MS = 86_400_000;
+const DAYS_PER_YEAR = 365.25;
+
+/** Years covered by the draws, counting one average gap per draw. Null below two draw dates. */
+function yearsCovered(points: readonly EquityPoint[]): number | null {
+  if (points.length < 2) return null;
+  const days = (Date.parse(points.at(-1)!.drawDate) - Date.parse(points[0].drawDate)) / DAY_MS;
+  return days > 0 ? (days * points.length) / (points.length - 1) / DAYS_PER_YEAR : null;
+}
+
+/** Rebuild equity on played draws; the others keep stake/payout 0 and flat equity. */
+function pathSummary(
   equityCurve: readonly EquityPoint[],
-  decisions: readonly { action: string }[],
+  decisions: BacktestResult["drawGate"]["decisions"],
+  plays: (index: number) => boolean,
 ): GateBacktestSummary {
   let equity = 0;
   let totalStake = 0;
   let totalPayout = 0;
+  let expectedPayoutHkd = 0;
   let drawsPlayed = 0;
   let skippedDraws = 0;
-  const points: EquityPoint[] = [];
-  for (let index = 0; index < equityCurve.length; index++) {
-    const point = equityCurve[index]!;
-    if (decisions[index]?.action === "skip") {
+  const points = equityCurve.map((point, index): EquityPoint => {
+    if (!plays(index)) {
       skippedDraws++;
-      points.push({ ...point, stake: 0, payout: 0, pnl: 0, equity });
-      continue;
+      return { ...point, stake: 0, payout: 0, pnl: 0, equity };
     }
     totalStake += point.stake;
     totalPayout += point.payout;
+    expectedPayoutHkd += point.stake * decisions[index].expectedReturnRatio;
     drawsPlayed++;
     equity = round2(equity + point.pnl);
-    points.push({ ...point, equity });
-  }
+    return { ...point, equity };
+  });
   const netPnl = round2(totalPayout - totalStake);
+  const years = yearsCovered(equityCurve);
   return {
     totalStake,
     totalPayout: round2(totalPayout),
@@ -134,14 +164,12 @@ function gateFilteredPath(
     centsBack: totalStake ? round2((100 * totalPayout) / totalStake) : null,
     skippedDraws,
     equityCurve: points,
+    expected: {
+      payoutHkd: equityCurve.length ? round2(expectedPayoutHkd) : null,
+      centsBack: totalStake ? round2((100 * expectedPayoutHkd) / totalStake) : null,
+      lossPerYearHkd: years ? round2((totalStake - expectedPayoutHkd) / years) : null,
+    },
   };
-}
-
-function gateSummary(points: readonly EquityPoint[]): GateBacktestSummary {
-  return gateFilteredPath(
-    points,
-    points.map((point) => ({ action: point.stake > 0 ? "play" : "skip" })),
-  );
 }
 
 /**
@@ -168,9 +196,9 @@ export function drawPrizeTable(draw: Draw): (number | null)[] {
 
 /**
  * Walk-forward simulation: before each draw, every strategy rebuilds its
- * tickets from frequencies of the preceding `window` draws only (no
- * look-ahead), stakes the same budget, and is scored against the actual main
- * and extra numbers. Our own bets are assumed not to change dividends.
+ * tickets with a crowd model fitted on earlier draws only (no look-ahead),
+ * stakes the same budget, and is scored against the actual main and extra
+ * numbers. Our own bets are assumed not to change dividends.
  */
 export function runBacktest(draws: readonly Draw[], options: BacktestOptions): BacktestResult {
   const ordered = chronological(draws);
@@ -178,17 +206,26 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
   const from = options.from ?? null;
   const to = options.to ?? null;
   const ids = options.strategies ?? STRATEGY_IDS;
-  const modelPrizes = estimatePrizeTable(ordered);
-  const crowdRows = ids.includes("jackpot") ? crowdObservations(ordered) : [];
-  const indices: { draw: Draw; index: number }[] = [];
+  const crowdRows = crowdObservations(ordered);
+  /** Each draw in the window with everything known before it. */
+  const steps: { draw: Draw; crowd: CrowdModel; seed: number; prizes: PrizeTable }[] = [];
   const decisions: BacktestResult["drawGate"]["decisions"] = [];
   const gate = new DrawGateModel();
   for (const [index, draw] of ordered.entries()) {
     if (to && draw.drawDate > to) break;
     if (!from || draw.drawDate >= from) {
-      const { action, score } = gate.evaluate({ isSnowball: draw.isSnowball, estimatedFirstPrizeHkd: null, jackpotHkd: null });
-      indices.push({ draw, index });
-      decisions.push({ drawId: draw.id, drawDate: draw.drawDate, action, score });
+      const { action, score, expectedReturnRatio } = gate.evaluate({
+        isSnowball: draw.isSnowball,
+        estimatedFirstPrizeHkd: draw.preDrawEstimate?.estimatedFirstPrizeHkd ?? null,
+        jackpotHkd: draw.preDrawEstimate?.jackpotHkd ?? null,
+      });
+      decisions.push({ drawId: draw.id, drawDate: draw.drawDate, action, score, expectedReturnRatio });
+      steps.push({
+        draw,
+        crowd: fitCrowdModelFromRows(crowdRows.filter((row) => row.drawDate < draw.drawDate)),
+        seed: hashSeed(draw.drawDate),
+        prizes: estimatePrizeTable(ordered.slice(0, index)),
+      });
     }
     gate.record(draw);
   }
@@ -208,16 +245,13 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
     let jackpotHits = 0;
     let unpricedHits = 0;
     let bestDraw: BacktestSummary["bestDraw"] = null;
-    let modelTickets = buildPortfolio(id, budgetHkd, mainFrequencies([]));
+    let modelTickets: Ticket[] | null = null;
+    let modelPayout = 0;
 
-    for (const { draw, index } of indices) {
-      const history = ordered.slice(Math.max(0, index - window), index);
-      const crowd = id === "jackpot"
-        ? fitCrowdModelFromRows(crowdRows.filter((row) => row.drawDate < draw.drawDate))
-        : undefined;
-      const seed = id === "jackpot" ? hashSeed(draw.drawDate) : undefined;
-      const tickets = buildPortfolio(id, budgetHkd, mainFrequencies(history), crowd, seed);
+    for (const { draw, crowd, seed, prizes: priorPrizes } of steps) {
+      const tickets = buildPortfolio(id, budgetHkd, crowd, seed);
       modelTickets = tickets;
+      modelPayout += expectedPayout(tickets, priorPrizes);
       const prizes = drawPrizeTable(draw);
       const main = new Set(draw.numbers);
       const drawTiers = emptyTierCounts();
@@ -267,8 +301,9 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
       if (payout >= budgetHkd) breakevenHits++;
     }
 
-    const model = strategyProbabilities(id, budgetHkd, modelTickets, modelPrizes);
-    const count = indices.length;
+    // Every tier 1–3 win clears any allowed budget, so the rule-based minimum prizes give the same rates.
+    const model = strategyProbabilities(id, budgetHkd, modelTickets ?? buildPortfolio(id, budgetHkd), DEFAULT_PRIZE_TABLE);
+    const count = steps.length;
     const summary: BacktestSummary = {
       draws: count,
       totalStake,
@@ -285,12 +320,11 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
       expected: {
         hitRateAny: model.anyPrize,
         hitRateBreakeven: model.breakeven,
-        payoutPerDraw: round2(expectedPayout(modelTickets, modelPrizes)),
+        payoutPerDraw: count ? round2(modelPayout / count) : 0,
         method: model.method,
       },
     };
-    const alwaysPlay = gateSummary(equityCurve);
-    const gateFiltered = gateFilteredPath(equityCurve, decisions);
+    const gateFiltered = pathSummary(equityCurve, decisions, (index) => decisions[index].action !== "skip");
     return {
       id,
       label: STRATEGIES[id].label,
@@ -308,28 +342,31 @@ export function runBacktest(draws: readonly Draw[], options: BacktestOptions): B
     window,
     from,
     to,
-    drawCount: indices.length,
+    drawCount: steps.length,
     assumptions: [
       "One portfolio per strategy per draw, each staking the same budget. Equity is cumulative P&L from zero.",
-      `Any-prize and breakeven balls are spread using main-number frequencies of up to ${window} preceding draws (walk-forward, no look-ahead).`,
-      "Jackpot lines use the crowd model refitted before each draw on all earlier draws' dividends only (walk-forward). It changes who would share a win, not the odds.",
+      "Every strategy picks balls with a crowd model refitted before each draw on earlier draws' winner counts only (walk-forward). It changes how many people would share a win, not the odds.",
+      "Hot and cold frequencies do not choose balls, so `window` has no effect on this simulation.",
       "Tiers 4–7 pay the standard HK$9,600 / 640 / 320 / 40 per full unit. Tiers 1–3 pay the draw's published dividend. Partial-unit lines win half.",
       "A tier 1–3 win in a draw with no published winners has no usable dividend. It counts as a win with payout 0 and is flagged `unpriced`.",
       "Our stakes are assumed not to change dividends (no extra sharing).",
       "hitRateBreakeven counts draws with payout ≥ budget, matching the breakeven objective.",
+      "summary.expected.payoutPerDraw prices each draw from earlier draws' dividends only.",
+      "Realized returns are mostly luck, because one large win or its absence decides them. The `expected` figures are the better guide to cost.",
     ],
     strategies: results,
     drawGate: {
       assumptions: [
         "The gate uses the draw's announced Snowball status and learns rollover depth, comparable funds, sales and dividends exclusively from earlier settled draws.",
-        "Historical pre-draw announcements of the fund and jackpot are unavailable. The gate uses a fund proxy from earlier results.",
-        "The gate-filtered path uses the same tickets and stake as always-play on small and play draws. Skipped draws have zero stake and payout; equity is rebuilt only on played draws.",
+        "The gate uses the fund and jackpot HKJC advertised before the draw where they were archived. Most past draws have no archive, so it estimates the fund from earlier results.",
+        "The gate-filtered path uses the same tickets and stake as always-play on draws the gate plays. Skipped draws have zero stake and payout; equity is rebuilt only on played draws.",
         "Returns use the strategy backtest's historical dividends, including zero recorded payout for unpriced wins.",
+        "`expected` is stake × the gate's expectedReturnRatio before each played draw. It prices an average line, so low-demand tickets should do slightly better. Loss per year spreads the total over the whole window, skipped draws included.",
       ],
       decisions,
       strategies: results.map(({ id, equityCurve, gateFiltered }) => ({
         id,
-        alwaysPlay: gateSummary(equityCurve),
+        alwaysPlay: pathSummary(equityCurve, decisions, (index) => equityCurve[index].stake > 0),
         gateFiltered,
       })),
     },

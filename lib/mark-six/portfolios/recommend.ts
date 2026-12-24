@@ -37,7 +37,10 @@ export interface StrategyRecommendation {
   objective: string;
   structure: string;
   budgetHkd: number;
+  /** Cost of `ticketPlan`, whether or not the draw is worth playing. */
   stakeHkd: number;
+  /** What to stake on this draw: 0 when the draw gate says skip, otherwise `stakeHkd`. */
+  recommendedStakeHkd: number;
   unspentHkd: number;
   ticketPlan: TicketPlanItem[];
   combinations: number;
@@ -91,9 +94,7 @@ function smallestThreeHitPayout(ticket: Ticket, prizes: PrizeTable): number {
 export interface RecommendationContext {
   drawDate?: string;
   drawNo?: string;
-  windowDraws: number;
-  hot: number[];
-  cold: number[];
+  gateAction: DrawGate["action"] | null;
   isSnowball: boolean | null;
   estimatedFirstPrizeHkd: number | null;
   crowdModel: CrowdModel;
@@ -116,6 +117,9 @@ function rationale(
   const notes: string[] = [];
   const unspent = budgetHkd - stake;
 
+  if (context.gateAction === "skip") {
+    notes.push(`The draw gate says skip, so the recommended stake is HK$0. The ${hkd(stake)} plan is shown for reference only.`);
+  }
   if (id === "jackpot") {
     notes.push(
       `${lines} distinct lines at HK$5 partial unit, the most lines ${hkd(budgetHkd)} can buy. P(1st prize) = ${lines} / ${TOTAL_LINES.toLocaleString("en-US")} (1 in ${oneIn(probabilities.firstPrize)?.toLocaleString("en-US")}). Any no-duplicate partial-unit structure gives the same odds; HK$10 singles would halve them.`,
@@ -134,7 +138,6 @@ function rationale(
         ? "Tickets are disjoint and in one draw. When one ticket misses, the drawn balls must fall on the others, which raises P(any prize) compared with overlapping tickets or separate draws."
         : "The first 7 tickets partition 1–49. Extra tickets use the other parallel classes of the affine plane AG(2,7), so any two balls appear together on at most one ticket per cycle (an even pair spread).",
       `P(any prize) = ${pct(probabilities.anyPrize)} (1 in ${oneIn(probabilities.anyPrize)}), ${probabilities.method === "exact" ? "computed exactly" : `estimated from ${probabilities.samples?.toLocaleString("en-US")} simulated draws`}.`,
-      `Each ticket mixes hot and cold balls from the last ${context.windowDraws} draws, with the hotter balls as bankers. Past frequencies do not predict draws; this only spreads the selection.`,
     );
   } else {
     const shape = optimalBreakevenShape(budgetHkd);
@@ -143,10 +146,14 @@ function rationale(
       `${shape.ticketCount} disjoint × ${ticketLabel(first)} at ${hkd(first.lineStakeHkd)} per line (${hkd(ticketCost(first))} each). This had the highest exact P(payout ≥ ${hkd(budgetHkd)}) among singles, 7-selection banker or multiple entries, and 8-number multiples.`,
       `A three-number match on one ticket returns at least ${hkd(smallestThreeHitPayout(first, prizes))}, so any 7th-prize hit already reaches the target.`,
       `P(breakeven) = ${pct(probabilities.breakeven)} (1 in ${oneIn(probabilities.breakeven)}).${budgetHkd % 40 === 0 ? " Four disjoint singles at budget ÷ 4 reach the 7.44% ceiling for budgets that are multiples of HK$40." : " Budgets that are multiples of HK$40 reach the 7.44% ceiling with four disjoint singles at budget ÷ 4."}`,
-      "Balls alternate hot and cold across tickets. This spreads the selection but does not change the odds.",
     );
   }
-  if (id !== "jackpot") notes.push("Fixed 4th–7th prizes pay the same however many people share them, so ball choice here aims at coverage, not crowd avoidance.");
+  if (id !== "jackpot") {
+    notes.push(
+      `Balls are sampled so whole lines are ones fewer people are likely to pick. These lines average ${crowd.relativeDemand.toFixed(2)}× an average line's demand. Past hot or cold numbers are not used, and no number is ruled out.${covered >= 40 ? ` With ${covered} of 49 balls in play, popular numbers cannot be avoided, so the effect is smaller.` : ""}`,
+      "This does not change the chance of winning. It can only mean fewer people to share a 1st–3rd prize with. The fixed 4th–7th prizes, which are nearly all wins, pay the same either way.",
+    );
+  }
   if (unspent > 0) notes.push(`${hkd(unspent)} stays unspent because no legal entry fits it under this strategy.`);
   return notes;
 }
@@ -154,12 +161,11 @@ function rationale(
 export function recommendStrategy(
   id: StrategyId,
   budgetHkd: number,
-  counts: readonly number[],
   prizes: PrizeTable,
   context: RecommendationContext,
 ): StrategyRecommendation {
   const seed = hashSeed(context.drawDate || context.drawNo || "default");
-  const tickets = buildPortfolio(id, budgetHkd, counts, context.crowdModel, seed);
+  const tickets = buildPortfolio(id, budgetHkd, context.crowdModel, seed);
   const probabilities = strategyProbabilities(id, budgetHkd, tickets, prizes);
   const stakeHkd = tickets.reduce((sum, ticket) => sum + ticketCost(ticket), 0);
   const scored = portfolioCrowd(tickets, context.crowdModel, prizes, context.sharing);
@@ -169,6 +175,7 @@ export function recommendStrategy(
     ...STRATEGIES[id],
     budgetHkd,
     stakeHkd,
+    recommendedStakeHkd: context.gateAction === "skip" ? 0 : stakeHkd,
     unspentHkd: budgetHkd - stakeHkd,
     ticketPlan: ticketPlan(tickets, scored.perTicket),
     combinations: tickets.reduce((sum, ticket) => sum + ticketLineCount(ticket), 0),
@@ -253,7 +260,7 @@ function crowdModelSummary(model: CrowdModel, validation: CrowdValidation): Crow
     notes: [
       "crowdScore = log2(relativeDemand). 0 is an average line, −1 half as many co-holders, +1 twice as many.",
       "Crowd demand changes how a parimutuel 1st–3rd prize is shared, never the probability of winning it.",
-      "Birthday numbers, months, runs, 8s and shared last digits are soft weights on estimated demand. Jackpot lines are sampled from a low-demand band of near-tied lines.",
+      "Birthday numbers, months, runs, 8s and shared last digits are soft weights on estimated demand. Every strategy samples its lines from a low-demand band.",
       "Recent hot/cold frequency is not a crowd feature; it has not been shown to move dividends.",
       `Walk-forward check (${validation.draws} draws, each scored by a model fitted only on earlier draws): R² ${validation.r2Target} on the 5th/7th target, ${validation.r2Tier3} on 3rd-prize winner counts.`,
     ],
@@ -262,8 +269,7 @@ function crowdModelSummary(model: CrowdModel, validation: CrowdValidation): Crow
 
 export function recommend(snapshot: MarkSixSnapshot, budgetHkd: number, window: number, now = Date.now()): RecommendationResponse {
   const recent: Draw[] = snapshot.draws.slice(0, window); // snapshot draws are newest first
-  const counts = mainFrequencies(recent);
-  const ranking = hotToCold(counts);
+  const ranking = hotToCold(mainFrequencies(recent)); // for display only, never used to pick balls
   const next = getUpcomingDraws(snapshot, now)[0] ?? null;
   const gate = next ? evaluateScheduledDrawGate(next, snapshot.draws) : null;
   const prizes = estimatePrizeTable(snapshot.draws, next?.estimatedFirstPrizeHkd);
@@ -273,15 +279,13 @@ export function recommend(snapshot: MarkSixSnapshot, budgetHkd: number, window: 
   const context: RecommendationContext = {
     drawDate: next?.drawDate,
     drawNo: next?.drawNo,
-    windowDraws: recent.length,
-    hot: ranking.slice(0, 5),
-    cold: ranking.slice(-5).reverse(),
+    gateAction: gate?.action ?? null,
     isSnowball: next?.isSnowball ?? null,
     estimatedFirstPrizeHkd: next?.estimatedFirstPrizeHkd ?? null,
     crowdModel: crowd.model,
     sharing,
   };
-  const strategies = STRATEGY_IDS.map((id) => recommendStrategy(id, budgetHkd, counts, prizes, context));
+  const strategies = STRATEGY_IDS.map((id) => recommendStrategy(id, budgetHkd, prizes, context));
   return {
     budgetHkd,
     window,
@@ -300,18 +304,19 @@ export function recommend(snapshot: MarkSixSnapshot, budgetHkd: number, window: 
       : null,
     prizeAssumptions: {
       unitPrizeHkd: tierRecord(prizes),
-      basis: `Full-unit dividends. Tiers 4–7 use the standard prizes. Tiers 2–3 use the median historical dividend in draws with winners (average sharing built in). Tier 1 is the 1st-division fund (${sharing.fundSource === "published-estimate" ? "published estimate for the upcoming draw" : "median fund paid in past draws with winners"}). expectedPayoutHkd splits it with Poisson-expected co-winners: λ = expected turnover ÷ HK$10 × line relative demand ÷ 13,983,816, and a line staking u units takes fund × u ÷ max(1, u + others). expectedPayoutNoSharingHkd gives each full unit the whole fund. Partial-unit lines win half a unit dividend.${gate ? ` The draw gate also reports a share-adjusted cents-back score (${gate.action}).` : ""}`,
+      basis: `Full-unit dividends. Tiers 4–7 use the standard prizes. Tiers 2–3 are priced from draws under the current HKJC rules period (since 2024-05-21), with average sharing built in. Tier 1 is the 1st-division fund (${sharing.fundSource === "published-estimate" ? "published estimate for the upcoming draw" : "median fund paid in past draws with winners"}). expectedPayoutHkd splits it with Poisson-expected co-winners: λ = expected turnover ÷ HK$10 × line relative demand ÷ 13,983,816, and a line staking u units takes fund × u ÷ max(1, u + others). expectedPayoutNoSharingHkd gives each full unit the whole fund. Partial-unit lines win half a unit dividend.${gate ? ` The draw gate also reports a share-adjusted cents-back score (${gate.action}).` : ""}`,
       firstPrizeSharing: sharing,
     },
     crowdModel: crowdModelSummary(crowd.model, crowd.validation),
-    frequencies: { basedOnDraws: recent.length, latestDrawId: recent[0]?.id ?? null, hot: context.hot, cold: context.cold },
+    frequencies: { basedOnDraws: recent.length, latestDrawId: recent[0]?.id ?? null, hot: ranking.slice(0, 5), cold: ranking.slice(-5).reverse() },
     strategies,
     notes: [
-      "Every 6/49 combination is equally likely in every draw. Hot and cold frequencies are used to pick concrete balls, not to improve odds.",
+      ...(gate?.action === "skip" ? ["The draw gate says skip this draw, so every recommended stake is HK$0. The plans stay visible for reference."] : []),
+      "Every 6/49 combination is equally likely in every draw. Hot and cold frequencies are shown for interest only and do not choose balls.",
       strategies.every((strategy) => strategy.expectedReturnRatio < 1)
         ? "Expected return is below the stake for every strategy. Use these plans to choose which kind of win to aim for, not as a way to profit."
         : "Expected return can exceed the stake only through an unusually large 1st-division fund, even after expected sharing. Most draws still return less than the stake.",
-      "Crowd scores only estimate how many people would share a 1st–3rd prize. They never change the chance of winning.",
+      "Crowd scores only estimate how many people would share a 1st–3rd prize. They never change the chance of winning, and quieter lines do not make the game profitable.",
     ],
   };
 }

@@ -1,6 +1,6 @@
-import { BALL_COUNT } from "../rules";
-import { hotToCold } from "../analysis/frequency";
+import { BALL_COUNT, LINE_SIZE } from "../rules";
 import { relativeDemand, type CrowdModel } from "./crowd";
+import { mulberry32 } from "./probability";
 export { mulberry32 as createRng } from "./probability";
 
 export const LOW_DEMAND_BAND = 0.5;
@@ -172,38 +172,137 @@ export function lowCrowdOrder(model: CrowdModel, greedyPositions = 15): number[]
   return [...chosen, ...byOwnDemand.filter((ball) => remaining.has(ball))];
 }
 
-/** Alternates hottest and coldest remaining balls: hot1, cold1, hot2, cold2, … */
-export function balancedOrder(counts: readonly number[]): number[] {
-  const ranked = hotToCold(counts);
-  const result: number[] = [];
-  for (let low = 0, high = ranked.length - 1; low <= high; low++, high--) {
-    result.push(ranked[low]);
-    if (low !== high) result.push(ranked[high]);
+// --- Ball assignment for fixed ticket structures ---------------------------------
+
+const STRIDE = BALL_COUNT + 1;
+/** Band width for whole portfolios. A portfolio averages many lines, so near-ties are plentiful in a tighter band than the jackpot's. */
+const QUIET_SLACK = 1.03;
+const BAND_WALK_STEPS = 400;
+/** How strongly the walk leans to the quiet end of the band (0 = uniform over the band). */
+const BAND_TILT = 6;
+
+interface DemandFactors {
+  base: number;
+  single: Float64Array;
+  pair: Float64Array;
+  /** 1 / pair, so removing a ball is also a multiplication. */
+  inversePair: Float64Array;
+}
+
+const demandFactors = new WeakMap<CrowdModel, DemandFactors>();
+
+/**
+ * Demand of any line as a product: base × one factor per ball × one factor per
+ * pair of balls. Exact, because every crowd feature counts single balls or
+ * pairs, and much faster than rescoring whole lines while balls are swapped.
+ */
+function factorsOf(model: CrowdModel): DemandFactors {
+  const cached = demandFactors.get(model);
+  if (cached) return cached;
+  const base = relativeDemand(model, []);
+  const single = new Float64Array(STRIDE);
+  const pair = new Float64Array(STRIDE * STRIDE).fill(1);
+  for (let ball = 1; ball <= BALL_COUNT; ball++) single[ball] = relativeDemand(model, [ball]) / base;
+  for (let low = 1; low <= BALL_COUNT; low++) {
+    for (let high = low + 1; high <= BALL_COUNT; high++) {
+      const factor = relativeDemand(model, [low, high]) / (base * single[low] * single[high]);
+      pair[low * STRIDE + high] = factor;
+      pair[high * STRIDE + low] = factor;
+    }
   }
-  return result;
+  const factors = { base, single, pair, inversePair: pair.map((factor) => 1 / factor) };
+  demandFactors.set(model, factors);
+  return factors;
 }
 
 /**
- * Deals an ordered list round-robin into groups of the given sizes, so each
- * group gets a similar spread of the ordering (e.g. hot through cold).
+ * Puts balls on a fixed ticket structure so its whole lines are quiet.
+ * `lines` lists every line as six slots (1–49); the result maps slot → ball
+ * and always uses each ball once. It only relabels balls, so every hit
+ * probability of the structure is unchanged.
+ *
+ * Pairwise swaps first find a low mean line demand. A seeded walk then swaps
+ * balls at random while the mean stays inside the low-demand band
+ * (≤ max(LOW_DEMAND_BAND, best × QUIET_SLACK)), leaning to the quiet end.
+ * Different seeds therefore give different lines of similar demand. No ball is
+ * excluded.
  */
-export function dealIntoGroups(order: readonly number[], sizes: readonly number[]): number[][] {
-  const groups = sizes.map(() => [] as number[]);
-  let cursor = 0;
-  let next = 0;
-  const needed = sizes.reduce((sum, size) => sum + size, 0);
-  if (needed > order.length) throw new Error("Not enough balls to fill the groups");
-  while (cursor < needed) {
-    const index = next % sizes.length;
-    next++;
-    if (groups[index].length >= sizes[index]) continue;
-    groups[index].push(order[cursor++]);
-  }
-  return groups;
-}
+export function sampleQuietAssignment(lines: readonly (readonly number[])[], model: CrowdModel, seed: number): number[] {
+  const { base, single, pair, inversePair } = factorsOf(model);
+  const slots = Array.from({ length: BALL_COUNT }, (_, index) => index + 1);
+  const members = Uint8Array.from(lines.flat()); // LINE_SIZE slots per line
+  const linesAt: number[][] = Array.from({ length: STRIDE }, () => []);
+  lines.forEach((line, index) => line.forEach((slot) => linesAt[slot].push(index)));
 
-/** Sorts a group by the given ranking (earlier = preferred). */
-export function byRank(group: readonly number[], ranking: readonly number[]): number[] {
-  const position = new Map(ranking.map((ball, index) => [ball, index]));
-  return [...group].sort((left, right) => position.get(left)! - position.get(right)!);
+  // Start with the quietest balls on the slots that appear in most lines.
+  const ballAt = new Uint8Array(STRIDE);
+  const quietest = [...slots].sort((left, right) => single[left] - single[right] || right - left);
+  [...slots].sort((left, right) => linesAt[right].length - linesAt[left].length || left - right)
+    .forEach((slot, rank) => { ballAt[slot] = quietest[rank]; });
+
+  const demand = Float64Array.from(lines, (line) => {
+    let product = base;
+    line.forEach((slot, index) => {
+      product *= single[ballAt[slot]];
+      for (let next = index + 1; next < line.length; next++) product *= pair[ballAt[slot] * STRIDE + ballAt[line[next]]];
+    });
+    return product;
+  });
+  let total = demand.reduce((sum, value) => sum + value, 0);
+
+  const touched = new Uint16Array(2 * lines.length);
+  const updated = new Float64Array(2 * lines.length);
+  let touchedCount = 0;
+  /** Re-prices the lines on `slot` as if it held the ball of `other`. Lines with both slots do not change. */
+  const reprice = (slot: number, other: number): number => {
+    const from = ballAt[slot] * STRIDE;
+    const to = ballAt[other] * STRIDE;
+    // The loop below also visits `slot` itself, whose pair entry must cancel.
+    const singleChange = single[ballAt[other]] / (single[ballAt[slot]] * pair[to + ballAt[slot]]);
+    const affected = linesAt[slot];
+    let change = 0;
+    for (let position = 0; position < affected.length; position++) {
+      const index = affected[position];
+      const end = (index + 1) * LINE_SIZE;
+      let value = demand[index] * singleChange;
+      let member = end - LINE_SIZE;
+      for (; member < end && members[member] !== other; member++) {
+        const ball = ballAt[members[member]];
+        value *= pair[to + ball] * inversePair[from + ball];
+      }
+      if (member < end) continue;
+      change += value - demand[index];
+      touched[touchedCount] = index;
+      updated[touchedCount++] = value;
+    }
+    return change;
+  };
+  /** Swaps the balls of two slots when `accept` allows the change in total demand. */
+  const trySwap = (left: number, right: number, accept: (change: number) => boolean): boolean => {
+    if (left === right) return false;
+    touchedCount = 0;
+    const change = reprice(left, right) + reprice(right, left);
+    if (!touchedCount || !accept(change)) return false;
+    for (let index = 0; index < touchedCount; index++) demand[touched[index]] = updated[index];
+    [ballAt[left], ballAt[right]] = [ballAt[right], ballAt[left]];
+    total += change;
+    return true;
+  };
+
+  // One pass over all pairs gets within a few percent of a full descent.
+  const improves = (change: number) => change < 0;
+  for (let left = 1; left <= BALL_COUNT; left++) {
+    for (let right = left + 1; right <= BALL_COUNT; right++) trySwap(left, right, improves);
+  }
+
+  const best = total;
+  const limit = Math.max(LOW_DEMAND_BAND * lines.length, best * QUIET_SLACK);
+  const rng = mulberry32(seed);
+  const used = slots.filter((slot) => linesAt[slot].length);
+  const staysQuiet = (change: number) =>
+    total + change <= limit && (change <= 0 || rng() < Math.exp((-BAND_TILT * change) / (limit - best)));
+  for (let step = 0; step < BAND_WALK_STEPS; step++) {
+    trySwap(used[Math.floor(rng() * used.length)], slots[Math.floor(rng() * BALL_COUNT)], staysQuiet);
+  }
+  return Array.from(ballAt);
 }

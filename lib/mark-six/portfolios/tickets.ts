@@ -64,7 +64,8 @@ export function ticketLines(ticket: Ticket): number[][] {
   );
 }
 
-const tierCountCache = new Map<string, TierCounts>();
+const tierCountCache = new Map<number, TierCounts>();
+const EXTRA_CODE: Record<ExtraLocation, number> = { none: 0, banker: 1, leg: 2 };
 
 /**
  * Counts winning lines per tier for a ticket shape, given how many of the six
@@ -79,7 +80,8 @@ export function ticketTierCounts(
   hitLegs: number,
   extra: ExtraLocation,
 ): TierCounts {
-  const key = `${bankerCount}:${legCount}:${hitBankers}:${hitLegs}:${extra}`;
+  // Numeric key: this runs millions of times in simulations. Each field is below 50.
+  const key = (((bankerCount * 50 + legCount) * 50 + hitBankers) * 50 + hitLegs) * 3 + EXTRA_CODE[extra];
   const cached = tierCountCache.get(key);
   if (cached) return cached;
 
