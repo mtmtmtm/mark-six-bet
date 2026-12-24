@@ -226,8 +226,18 @@ function factorsOf(model: CrowdModel): DemandFactors {
  * (≤ max(LOW_DEMAND_BAND, best × QUIET_SLACK)), leaning to the quiet end.
  * Different seeds therefore give different lines of similar demand. No ball is
  * excluded.
+ *
+ * `spreadGroups` lists slot groups (one per ticket) that should each hold a
+ * ball from the low, mid and high thirds of the board, so tickets do not
+ * collapse into one high-number block. Swaps never undo that spread. It is
+ * best effort when many tickets reuse all 49 balls.
  */
-export function sampleQuietAssignment(lines: readonly (readonly number[])[], model: CrowdModel, seed: number): number[] {
+export function sampleQuietAssignment(
+  lines: readonly (readonly number[])[],
+  model: CrowdModel,
+  seed: number,
+  spreadGroups: readonly (readonly number[])[] = [],
+): number[] {
   const { base, single, pair, inversePair } = factorsOf(model);
   const slots = Array.from({ length: BALL_COUNT }, (_, index) => index + 1);
   const members = Uint8Array.from(lines.flat()); // LINE_SIZE slots per line
@@ -239,6 +249,23 @@ export function sampleQuietAssignment(lines: readonly (readonly number[])[], mod
   const quietest = [...slots].sort((left, right) => single[left] - single[right] || right - left);
   [...slots].sort((left, right) => linesAt[right].length - linesAt[left].length || left - right)
     .forEach((slot, rank) => { ballAt[slot] = quietest[rank]; });
+
+  const groupsAt: number[][] = Array.from({ length: STRIDE }, () => []);
+  spreadGroups.forEach((group, index) => group.forEach((slot) => groupsAt[slot].push(index)));
+  const thirdsIn = spreadGroups.map((group) => {
+    const counts = [0, 0, 0];
+    for (const slot of group) counts[spectrumThird(ballAt[slot])]++;
+    return counts;
+  });
+  /** Moves a slot's ball from one third to another and returns the change in missing thirds. */
+  const moveThird = (slot: number, from: number, to: number): number => {
+    let change = 0;
+    for (const group of groupsAt[slot]) {
+      if (--thirdsIn[group][from] === 0) change++;
+      if (thirdsIn[group][to]++ === 0) change--;
+    }
+    return change;
+  };
 
   const demand = Float64Array.from(lines, (line) => {
     let product = base;
@@ -277,22 +304,36 @@ export function sampleQuietAssignment(lines: readonly (readonly number[])[], mod
     }
     return change;
   };
-  /** Swaps the balls of two slots when `accept` allows the change in total demand. */
+  /** Swaps two slots' balls when that fills a missing third, or keeps the spread and `accept` allows the demand change. */
   const trySwap = (left: number, right: number, accept: (change: number) => boolean): boolean => {
     if (left === right) return false;
     touchedCount = 0;
     const change = reprice(left, right) + reprice(right, left);
-    if (!touchedCount || !accept(change)) return false;
+    const leftThird = spectrumThird(ballAt[left]);
+    const rightThird = spectrumThird(ballAt[right]);
+    let missing = 0;
+    if (leftThird !== rightThird) missing = moveThird(left, leftThird, rightThird) + moveThird(right, rightThird, leftThird);
+    if (missing > 0 || (missing === 0 && (!touchedCount || !accept(change)))) {
+      if (leftThird !== rightThird) {
+        moveThird(left, rightThird, leftThird);
+        moveThird(right, leftThird, rightThird);
+      }
+      return false;
+    }
     for (let index = 0; index < touchedCount; index++) demand[touched[index]] = updated[index];
     [ballAt[left], ballAt[right]] = [ballAt[right], ballAt[left]];
     total += change;
     return true;
   };
 
-  // One pass over all pairs gets within a few percent of a full descent.
+  // One pass over all pairs gets within a few percent of a full descent. A
+  // second pass recovers demand given up while the first one fixed the spread.
+  // Large portfolios use most balls anyway, so they skip it to stay fast.
   const improves = (change: number) => change < 0;
-  for (let left = 1; left <= BALL_COUNT; left++) {
-    for (let right = left + 1; right <= BALL_COUNT; right++) trySwap(left, right, improves);
+  for (let pass = 0; pass < (spreadGroups.length && lines.length <= 40 ? 2 : 1); pass++) {
+    for (let left = 1; left <= BALL_COUNT; left++) {
+      for (let right = left + 1; right <= BALL_COUNT; right++) trySwap(left, right, improves);
+    }
   }
 
   const best = total;

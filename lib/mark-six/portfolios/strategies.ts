@@ -22,12 +22,12 @@ export const STRATEGIES: Record<StrategyId, { label: string; objective: string; 
   anyPrize: {
     label: "Maximize any prize",
     objective: "Maximize P(any prize, 7th or better) in a single draw, using lines that fewer people are likely to pick.",
-    structure: "Disjoint 5 Bankers + 2 Legs entries at HK$5 per line, covering up to all 49 balls; extra tickets follow an affine-plane wheel so every pair of balls appears together at most once per cycle. Balls are sampled so whole lines have low crowd demand. That does not change the odds; it only affects how a 1st–3rd prize would be shared.",
+    structure: "Disjoint 5 Bankers + 2 Legs entries at HK$5 per line, covering up to all 49 balls; extra tickets follow an affine-plane wheel so every pair of balls appears together at most once per cycle. Balls are sampled so whole lines have low crowd demand, with each ticket spread across low/mid/high thirds. That does not change the odds; it only affects how a 1st–3rd prize would be shared.",
   },
   breakeven: {
     label: "Maximize breakeven",
     objective: "Maximize P(payout ≥ budget) in a single draw, using lines that fewer people are likely to pick.",
-    structure: "Disjoint entries whose cheapest win already returns the budget; 4 disjoint singles at budget/4 when the budget is a multiple of HK$40. Balls are sampled so whole lines have low crowd demand. That does not change the odds; it only affects how a 1st–3rd prize would be shared.",
+    structure: "Disjoint entries whose cheapest win already returns the budget; 4 disjoint singles at budget/4 when the budget is a multiple of HK$40. Balls are sampled so whole lines have low crowd demand, with each ticket spread across low/mid/high thirds. That does not change the odds; it only affects how a 1st–3rd prize would be shared.",
   },
 };
 
@@ -98,6 +98,8 @@ export function jackpotTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROW
 interface Structure {
   tickets: readonly Ticket[];
   lines: readonly number[][];
+  /** Slots that should span the low, mid and high thirds: each ticket's bankers, or its whole selection when it has fewer than three. */
+  spreadGroups: readonly (readonly number[])[];
 }
 
 /** Builds each budget's structure once. */
@@ -107,16 +109,20 @@ function cachedStructure(build: (budgetHkd: number) => Ticket[]): (budgetHkd: nu
     let structure = cache.get(budgetHkd);
     if (!structure) {
       const tickets = build(budgetHkd);
-      cache.set(budgetHkd, (structure = { tickets, lines: tickets.flatMap(ticketLines) }));
+      cache.set(budgetHkd, (structure = {
+        tickets,
+        lines: tickets.flatMap(ticketLines),
+        spreadGroups: tickets.map(({ bankers, legs }) => (bankers.length >= 3 ? bankers : [...bankers, ...legs])),
+      }));
     }
     return structure;
   };
 }
 
 /** Relabels a structure's slots with balls whose lines have low crowd demand. */
-function withQuietBalls({ tickets, lines }: Structure, crowd: CrowdModel, seed: number): Ticket[] {
+function withQuietBalls({ tickets, lines, spreadGroups }: Structure, crowd: CrowdModel, seed: number): Ticket[] {
   if (!tickets.length) return [];
-  const ballAt = sampleQuietAssignment(lines, crowd, seed);
+  const ballAt = sampleQuietAssignment(lines, crowd, seed, spreadGroups);
   return tickets.map((ticket) => ({
     ...ticket,
     bankers: sortBalls(ticket.bankers.map((slot) => ballAt[slot])),

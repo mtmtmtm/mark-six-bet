@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { chronological, hotToCold, mainFrequencies } from "../analysis/frequency";
 import type { MarkSixSnapshot } from "../types";
 import { PRIOR_CROWD_MODEL, fitCrowdModel, relativeDemand } from "./crowd";
-import { createRng, sampleQuietAssignment } from "./numbers";
+import { createRng, sampleQuietAssignment, spectrumThird } from "./numbers";
 import { DEFAULT_PRIZE_TABLE, evaluatePortfolio } from "./probability";
 import { recommend } from "./recommend";
 import { buildPortfolio, optimalBreakevenShape, strategyProbabilities } from "./strategies";
@@ -101,7 +101,8 @@ describe("quiet balls lower crowd demand", () => {
         for (const seed of seeds) {
           const after = meanDemand(buildPortfolio(id, budget, model, seed));
           assert.ok(after < before, `${id} at ${budget}/${seed}: ${after} vs ${before}`);
-          if (budget <= 20) assert.ok(after <= 0.5 + 1e-9, `${id} at ${budget}/${seed}: ${after}`);
+          // The low/mid/high spread can sit slightly above the 0.5 band.
+          if (budget <= 20) assert.ok(after <= 0.52, `${id} at ${budget}/${seed}: ${after}`);
         }
       }
     }
@@ -117,6 +118,19 @@ describe("quiet balls lower crowd demand", () => {
       assert.ok(lines.flat(2).some((ball) => ball <= 31), `${id} never used a ball ≤ 31`);
     }
     assert.notDeepEqual(buildPortfolio("anyPrize", 20, model, 4), buildPortfolio("breakeven", 20, model, 4));
+  });
+
+  it("spreads every ticket's bankers across the low, mid and high thirds", () => {
+    for (const id of COVERAGE) {
+      for (const budget of [10, 20, 40, 70, 200]) {
+        for (const seed of seeds) {
+          for (const { bankers, legs } of buildPortfolio(id, budget, model, seed)) {
+            const spread = bankers.length >= 3 ? bankers : [...bankers, ...legs];
+            assert.equal(new Set(spread.map(spectrumThird)).size, 3, `${id} at ${budget}/${seed}: ${spread.join(" ")}`);
+          }
+        }
+      }
+    }
   });
 
   it("maps every slot to one ball and keeps exact whole-line demand inside the band", () => {
