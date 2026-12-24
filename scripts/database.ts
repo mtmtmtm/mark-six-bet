@@ -2,12 +2,48 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "libsql";
-import type { Draw, MarkSixSnapshot, ScheduledDraw } from "../lib/mark-six/types";
+import type { Draw, MarkSixSnapshot, PreDrawEstimate, ScheduledDraw } from "../lib/mark-six/types";
 
-const snapshotPath = join(process.cwd(), "data", "mark-six.json");
+export interface SnapshotFile extends MarkSixSnapshot {
+  /** Pre-draw estimates archived for draws that have not settled into `draws` yet. */
+  pendingPreDrawEstimates?: Record<string, PreDrawEstimate>;
+}
 
-export function openDatabase() {
-  const db = new Database(join(process.cwd(), "data", "mark-six.sqlite"));
+export interface DatabaseOptions {
+  dbPath?: string;
+  snapshotPath?: string;
+}
+
+export function estimateCutoffMs(draw: Pick<ScheduledDraw, "salesCloseAt" | "drawAt">): number | null {
+  if (draw.salesCloseAt) {
+    const closeMs = Date.parse(draw.salesCloseAt);
+    if (Number.isFinite(closeMs)) return closeMs;
+  }
+  const drawMs = Date.parse(draw.drawAt);
+  return Number.isFinite(drawMs) ? drawMs : null;
+}
+
+export function hasPublishedEstimate(estimate: {
+  estimatedFirstPrizeHkd: number | null;
+  jackpotHkd: number | null;
+}): boolean {
+  return (estimate.estimatedFirstPrizeHkd !== null && estimate.estimatedFirstPrizeHkd > 0) ||
+    (estimate.jackpotHkd !== null && estimate.jackpotHkd > 0);
+}
+
+export function isBeforeEstimateCutoff(
+  draw: Pick<ScheduledDraw, "salesCloseAt" | "drawAt">,
+  capturedAt: string,
+): boolean {
+  const capturedMs = Date.parse(capturedAt);
+  const cutoffMs = estimateCutoffMs(draw);
+  return Number.isFinite(capturedMs) && cutoffMs !== null && capturedMs < cutoffMs;
+}
+
+export function openDatabase(options: DatabaseOptions = {}) {
+  const dbPath = options.dbPath ?? join(process.cwd(), "data", "mark-six.sqlite");
+  const snapshotPath = options.snapshotPath ?? join(process.cwd(), "data", "mark-six.json");
+  const db = new Database(dbPath);
   db.pragma("busy_timeout = 5000");
   db.exec(`
     CREATE TABLE IF NOT EXISTS draws (
@@ -36,6 +72,13 @@ export function openDatabase() {
       is_snowball INTEGER NOT NULL CHECK (is_snowball IN (0, 1)),
       snowball_code TEXT,
       snowball_name TEXT
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS pre_draw_estimates (
+      draw_id TEXT PRIMARY KEY,
+      estimated_first_prize_hkd REAL,
+      jackpot_hkd REAL,
+      captured_at TEXT NOT NULL
     ) STRICT;
 
     CREATE TABLE IF NOT EXISTS meta (
@@ -71,12 +114,73 @@ export function openDatabase() {
   `);
   const getPrizes = db.prepare("SELECT prizes FROM draws WHERE id = ?");
   const clearSchedule = db.prepare("DELETE FROM schedule");
+  const getSchedule = db.prepare(`
+    SELECT id, draw_no AS drawNo, draw_date AS drawDate, draw_at AS drawAt,
+      draw_time_source AS drawTimeSource, sales_close_at AS salesCloseAt,
+      estimated_first_prize_hkd AS estimatedFirstPrizeHkd, jackpot_hkd AS jackpotHkd,
+      is_snowball AS isSnowball, snowball_code AS snowballCode, snowball_name AS snowballName
+    FROM schedule ORDER BY draw_at, id
+  `);
+  const getPreDrawEstimate = db.prepare("SELECT captured_at AS capturedAt FROM pre_draw_estimates WHERE draw_id = ?");
+  const putPreDrawEstimate = db.prepare(`
+    INSERT INTO pre_draw_estimates (draw_id, estimated_first_prize_hkd, jackpot_hkd, captured_at)
+    VALUES (@drawId, @estimatedFirstPrizeHkd, @jackpotHkd, @capturedAt)
+    ON CONFLICT (draw_id) DO UPDATE SET
+      estimated_first_prize_hkd = excluded.estimated_first_prize_hkd,
+      jackpot_hkd = excluded.jackpot_hkd,
+      captured_at = excluded.captured_at
+  `);
 
   function lastScrapeAt() {
     return (getMeta.get("last_scrape_at") as { value: string } | undefined)?.value ?? null;
   }
 
-  function save(snapshot: MarkSixSnapshot) {
+  function upsertPreDrawEstimate(drawId: string, estimate: PreDrawEstimate) {
+    const capturedMs = Date.parse(estimate.capturedAt);
+    if (!Number.isFinite(capturedMs) || !hasPublishedEstimate(estimate)) return;
+    const existing = getPreDrawEstimate.get(drawId) as { capturedAt: string } | undefined;
+    if (existing) {
+      const existingMs = Date.parse(existing.capturedAt);
+      if (Number.isFinite(existingMs) && capturedMs <= existingMs) return;
+    }
+    putPreDrawEstimate.run({
+      drawId,
+      estimatedFirstPrizeHkd: estimate.estimatedFirstPrizeHkd,
+      jackpotHkd: estimate.jackpotHkd,
+      capturedAt: estimate.capturedAt,
+    });
+  }
+
+  function archiveScheduledEstimate(
+    draw: Pick<ScheduledDraw, "id" | "drawAt" | "salesCloseAt" | "estimatedFirstPrizeHkd" | "jackpotHkd">,
+    capturedAt: string,
+  ) {
+    if (!isBeforeEstimateCutoff(draw, capturedAt)) return;
+    upsertPreDrawEstimate(draw.id, {
+      estimatedFirstPrizeHkd: draw.estimatedFirstPrizeHkd,
+      jackpotHkd: draw.jackpotHkd,
+      capturedAt,
+    });
+  }
+
+  function archiveEstimatesFromSnapshot(snapshot: SnapshotFile) {
+    for (const draw of snapshot.draws) {
+      if (draw.preDrawEstimate) upsertPreDrawEstimate(draw.id, draw.preDrawEstimate);
+    }
+    const scheduleById = new Map(snapshot.schedule.map((draw) => [draw.id, draw]));
+    if (snapshot.pendingPreDrawEstimates) {
+      for (const [drawId, estimate] of Object.entries(snapshot.pendingPreDrawEstimates)) {
+        const scheduled = scheduleById.get(drawId);
+        if (scheduled && !isBeforeEstimateCutoff(scheduled, estimate.capturedAt)) continue;
+        upsertPreDrawEstimate(drawId, estimate);
+      }
+    }
+    for (const draw of snapshot.schedule) {
+      archiveScheduledEstimate(draw, snapshot.meta.lastScrapeAt);
+    }
+  }
+
+  function save(snapshot: SnapshotFile) {
     for (const draw of snapshot.draws) {
       const existing = getPrizes.get(draw.id) as { prizes: string } | undefined;
       const previous = existing ? JSON.parse(existing.prizes) as Draw["prizes"] : [];
@@ -89,27 +193,49 @@ export function openDatabase() {
         };
       });
       putDraw.run({
-        ...draw,
-        isSnowball: Number(draw.isSnowball),
+        id: draw.id,
+        drawNo: draw.drawNo,
+        drawDate: draw.drawDate,
         numbers: JSON.stringify(draw.numbers),
+        specialNumber: draw.specialNumber,
+        turnoverHkd: draw.turnoverHkd,
         prizes: JSON.stringify(prizes),
+        isSnowball: Number(draw.isSnowball),
+        snowballCode: draw.snowballCode,
+        snowballName: draw.snowballName,
       });
     }
     clearSchedule.run();
     for (const draw of snapshot.schedule) putScheduledDraw.run({ ...draw, isSnowball: Number(draw.isSnowball) });
+    archiveEstimatesFromSnapshot(snapshot);
     setMeta.run("source", snapshot.meta.source);
     setMeta.run("last_scrape_at", snapshot.meta.lastScrapeAt);
   }
 
+  type ScheduleRow = Omit<ScheduledDraw, "isSnowball"> & { isSnowball: number };
+
   db.transaction(() => {
+    // Migrate existing local SQLite databases without losing rows: backfill pre-close
+    // estimates from any scheduled draws already stored in SQLite.
+    const existingScrape = lastScrapeAt();
+    if (existingScrape) {
+      for (const row of getSchedule.all() as ScheduleRow[]) {
+        archiveScheduledEstimate(row, existingScrape);
+      }
+    }
+
     if (existsSync(snapshotPath)) {
-      const seed = JSON.parse(readFileSync(snapshotPath, "utf8")) as MarkSixSnapshot;
+      const seed = JSON.parse(readFileSync(snapshotPath, "utf8")) as SnapshotFile;
       const current = lastScrapeAt();
-      if (!current || Date.parse(seed.meta.lastScrapeAt) > Date.parse(current)) save(seed);
+      if (!current || Date.parse(seed.meta.lastScrapeAt) > Date.parse(current)) {
+        save(seed);
+      } else {
+        archiveEstimatesFromSnapshot(seed);
+      }
     }
   }).immediate();
 
-  function saveIfCurrent(snapshot: MarkSixSnapshot, previousScrapeAt: string | null) {
+  function saveIfCurrent(snapshot: SnapshotFile, previousScrapeAt: string | null) {
     return db.transaction(() => {
       if (lastScrapeAt() !== previousScrapeAt) return false;
       save(snapshot);
@@ -123,32 +249,60 @@ export function openDatabase() {
       const lastScrape = lastScrapeAt();
       if (!lastScrape) throw new Error("No successful Mark Six scrape to export");
       const source = (getMeta.get("source") as { value: string }).value;
-      type DrawRow = Omit<Draw, "numbers" | "prizes" | "isSnowball"> & {
+      type DrawRow = Omit<Draw, "numbers" | "prizes" | "isSnowball" | "preDrawEstimate"> & {
         numbers: string;
         prizes: string;
         isSnowball: number;
+        preDrawEstimatedFirstPrizeHkd: number | null;
+        preDrawJackpotHkd: number | null;
+        preDrawCapturedAt: string | null;
       };
       const draws = (db.prepare(`
-        SELECT id, draw_no AS drawNo, draw_date AS drawDate, numbers,
-          special_number AS specialNumber, turnover_hkd AS turnoverHkd, prizes,
-          is_snowball AS isSnowball, snowball_code AS snowballCode, snowball_name AS snowballName
-        FROM draws ORDER BY draw_date DESC, id DESC
-      `).all() as DrawRow[]).map((row): Draw => ({
+        SELECT d.id, d.draw_no AS drawNo, d.draw_date AS drawDate, d.numbers,
+          d.special_number AS specialNumber, d.turnover_hkd AS turnoverHkd, d.prizes,
+          d.is_snowball AS isSnowball, d.snowball_code AS snowballCode, d.snowball_name AS snowballName,
+          e.estimated_first_prize_hkd AS preDrawEstimatedFirstPrizeHkd,
+          e.jackpot_hkd AS preDrawJackpotHkd,
+          e.captured_at AS preDrawCapturedAt
+        FROM draws d
+        LEFT JOIN pre_draw_estimates e ON e.draw_id = d.id
+        ORDER BY d.draw_date DESC, d.id DESC
+      `).all() as DrawRow[]).map(({
+        preDrawEstimatedFirstPrizeHkd,
+        preDrawJackpotHkd,
+        preDrawCapturedAt,
+        ...row
+      }): Draw => {
+        const draw: Draw = {
+          ...row,
+          isSnowball: Boolean(row.isSnowball),
+          numbers: JSON.parse(row.numbers),
+          prizes: JSON.parse(row.prizes),
+        };
+        if (preDrawCapturedAt !== null) {
+          draw.preDrawEstimate = {
+            estimatedFirstPrizeHkd: preDrawEstimatedFirstPrizeHkd,
+            jackpotHkd: preDrawJackpotHkd,
+            capturedAt: preDrawCapturedAt,
+          };
+        }
+        return draw;
+      });
+      const schedule = (getSchedule.all() as ScheduleRow[]).map((row): ScheduledDraw => ({
         ...row,
         isSnowball: Boolean(row.isSnowball),
-        numbers: JSON.parse(row.numbers),
-        prizes: JSON.parse(row.prizes),
       }));
-      type ScheduleRow = Omit<ScheduledDraw, "isSnowball"> & { isSnowball: number };
-      const schedule = (db.prepare(`
-        SELECT id, draw_no AS drawNo, draw_date AS drawDate, draw_at AS drawAt,
-          draw_time_source AS drawTimeSource, sales_close_at AS salesCloseAt,
-          estimated_first_prize_hkd AS estimatedFirstPrizeHkd, jackpot_hkd AS jackpotHkd,
-          is_snowball AS isSnowball, snowball_code AS snowballCode, snowball_name AS snowballName
-        FROM schedule ORDER BY draw_at, id
-      `).all() as ScheduleRow[]).map((row): ScheduledDraw => ({ ...row, isSnowball: Boolean(row.isSnowball) }));
+      type PendingRow = PreDrawEstimate & { drawId: string };
+      const pendingRows = db.prepare(`
+        SELECT e.draw_id AS drawId, e.estimated_first_prize_hkd AS estimatedFirstPrizeHkd,
+          e.jackpot_hkd AS jackpotHkd, e.captured_at AS capturedAt
+        FROM pre_draw_estimates e
+        LEFT JOIN draws d ON d.id = e.draw_id
+        WHERE d.id IS NULL
+        ORDER BY e.draw_id
+      `).all() as PendingRow[];
       const meta = { lastScrapeAt: lastScrape, source };
-      const snapshot = [
+      const lines = [
         "{",
         `  "meta": ${JSON.stringify(meta)},`,
         '  "draws": [',
@@ -156,10 +310,17 @@ export function openDatabase() {
         "  ],",
         '  "schedule": [',
         schedule.map((draw) => `    ${JSON.stringify(draw)}`).join(",\n"),
-        "  ]",
-        "}",
-        "",
-      ].join("\n");
+        pendingRows.length ? "  ]," : "  ]",
+      ];
+      if (pendingRows.length) {
+        lines.push('  "pendingPreDrawEstimates": {');
+        lines.push(pendingRows.map(({ drawId, estimatedFirstPrizeHkd, jackpotHkd, capturedAt }) => (
+          `    ${JSON.stringify(drawId)}: ${JSON.stringify({ estimatedFirstPrizeHkd, jackpotHkd, capturedAt })}`
+        )).join(",\n"));
+        lines.push("  }");
+      }
+      lines.push("}", "");
+      const snapshot = lines.join("\n");
       const tempPath = `${snapshotPath}.${randomUUID()}.tmp`;
       try {
         writeFileSync(tempPath, snapshot);
@@ -167,7 +328,13 @@ export function openDatabase() {
       } finally {
         rmSync(tempPath, { force: true });
       }
-      return { drawCount: draws.length, scheduleCount: schedule.length, lastScrapeAt: lastScrape };
+      const archivedDrawCount = draws.filter((draw) => draw.preDrawEstimate != null).length;
+      return {
+        drawCount: draws.length,
+        scheduleCount: schedule.length,
+        archivedEstimateCount: archivedDrawCount + pendingRows.length,
+        lastScrapeAt: lastScrape,
+      };
     }).immediate();
   }
 

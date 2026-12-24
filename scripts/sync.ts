@@ -59,17 +59,18 @@ async function sync() {
       start = addDays(end, 1);
     }
     const current = await source.schedule();
+    const scrapedAt = new Date();
     if (!current.length) throw new Error("HKJC returned an empty current draw feed");
     for (const row of current) {
       const upcoming = readScheduledDraw(row);
-      if (upcoming && Date.parse(upcoming.drawAt) > startedAt.getTime()) schedule.set(upcoming.id, upcoming);
+      if (upcoming && Date.parse(upcoming.drawAt) > scrapedAt.getTime()) schedule.set(upcoming.id, upcoming);
       const draw = readResult(row);
       if (draw && !draws.has(draw.id)) draws.set(draw.id, draw);
     }
     if (!latest && !draws.size) throw new Error("HKJC returned no historical draws");
 
     const updated = db.saveIfCurrent({
-      meta: { lastScrapeAt: new Date().toISOString(), source: HKJC_URL },
+      meta: { lastScrapeAt: scrapedAt.toISOString(), source: HKJC_URL },
       draws: [...draws.values()],
       schedule: [...schedule.values()].filter(({ id }) => !draws.has(id)),
     }, previousScrape);

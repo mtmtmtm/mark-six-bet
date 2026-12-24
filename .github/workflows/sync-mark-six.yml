@@ -1,10 +1,16 @@
 name: Sync Mark Six
 
-# Daily after Hong Kong morning — catches overnight results and the next published draw.
+# Multiple daily runs at off-peak minutes so GitHub cron delays still capture fresh
+# pre-draw estimates before 21:15 HKT sales close and publish results after the 21:30 HKT draw.
 # Also runnable by hand from the Actions tab.
 on:
   schedule:
-    - cron: "0 2 * * *" # 10:00 HKT
+    - cron: "23 2 * * *"  # 10:23 HKT — morning catch-up for overnight payouts and next draw
+    - cron: "37 6 * * *"  # 14:37 HKT — mid-afternoon refresh (tolerates multi-hour cron delays)
+    - cron: "17 9 * * *"  # 17:17 HKT — early evening pre-close coverage
+    - cron: "43 10 * * *" # 18:43 HKT — pre-close window ahead of 21:15 HKT sales close
+    - cron: "19 12 * * *" # 20:19 HKT — final pre-close estimate capture before 21:15 HKT
+    - cron: "47 14 * * *" # 22:47 HKT — post-results sync after the 21:30 HKT draw settles
   workflow_dispatch:
 
 permissions:
@@ -22,6 +28,7 @@ jobs:
         with:
           # Need a token that can push back to main so Vercel redeploys.
           token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 20
 
       - uses: actions/setup-node@v4
         with:
@@ -33,14 +40,61 @@ jobs:
       - name: Sync from HKJC
         run: npm run sync -- --force
 
-      - name: Commit snapshot if it changed
+      - name: Check whether snapshot should be committed
+        id: check
+        run: npx --no-install tsx scripts/snapshot-diff.ts --git-base HEAD --current data/mark-six.json --github-output
+
+      - name: Commit and push snapshot
+        if: steps.check.outputs.should_commit == 'true'
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add data/mark-six.json
           if git diff --staged --quiet; then
-            echo "Snapshot unchanged."
+            echo "Snapshot file has no git diff."
             exit 0
           fi
           git commit -m "Refresh Mark Six snapshot from HKJC."
-          git push
+
+          max_attempts=4
+          for attempt in $(seq 1 "$max_attempts"); do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "Failed to push after $max_attempts attempts." >&2
+              exit 1
+            fi
+
+            echo "Push rejected (attempt $attempt/$max_attempts); fetching and rebasing onto origin/main."
+            git fetch origin main
+            if git rebase origin/main; then
+              continue
+            fi
+
+            echo "Rebase conflicted with origin/main; resetting, re-syncing, and re-checking snapshot."
+            git rebase --abort
+            git reset --hard origin/main
+            rm -f data/mark-six.sqlite data/mark-six.sqlite-wal data/mark-six.sqlite-shm
+            npm run sync -- --force
+
+            set +e
+            npx --no-install tsx scripts/snapshot-diff.ts --git-base HEAD --current data/mark-six.json --exit-code
+            diff_status=$?
+            set -e
+            if [ "$diff_status" -eq 3 ]; then
+              echo "Snapshot is already up to date after rebasing onto origin/main."
+              exit 0
+            elif [ "$diff_status" -ne 0 ]; then
+              exit "$diff_status"
+            fi
+
+            git add data/mark-six.json
+            if git diff --staged --quiet; then
+              echo "Snapshot file has no git diff after re-sync."
+              exit 0
+            fi
+            git commit -m "Refresh Mark Six snapshot from HKJC."
+          done
