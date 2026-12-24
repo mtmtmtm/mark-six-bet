@@ -1,9 +1,9 @@
 import { BALL_COUNT, FULL_UNIT_HKD, LINE_SIZE, PARTIAL_UNIT_HKD, type EntryKind } from "../rules";
-import { hotToCold } from "../analysis/frequency";
 import { choose } from "./combinatorics";
 import { PRIOR_CROWD_MODEL, relativeDemand, type CrowdModel } from "./crowd";
-import { LOW_DEMAND_BAND, LOW_DEMAND_SLACK, balancedOrder, byRank, createRng, dealIntoGroups, lowCrowdOrder, sampleSpreadBankers, sampleWeightedWithoutReplacement } from "./numbers";
+import { LOW_DEMAND_BAND, LOW_DEMAND_SLACK, createRng, lowCrowdOrder, sampleQuietAssignment, sampleSpreadBankers, sampleWeightedWithoutReplacement } from "./numbers";
 import { DEFAULT_PRIZE_TABLE, evaluatePortfolio } from "./probability";
+import { ticketLines } from "./tickets";
 import type { PortfolioProbabilities, PrizeTable, StrategyId, Ticket } from "./types";
 
 export const MIN_BUDGET_HKD = 10;
@@ -21,13 +21,13 @@ export const STRATEGIES: Record<StrategyId, { label: string; objective: string; 
   },
   anyPrize: {
     label: "Maximize any prize",
-    objective: "Maximize P(any prize, 7th or better) in a single draw.",
-    structure: "Disjoint 5 Bankers + 2 Legs entries at HK$5 per line, covering up to all 49 balls; extra tickets follow an affine-plane wheel so every pair of balls appears together at most once per cycle.",
+    objective: "Maximize P(any prize, 7th or better) in a single draw, using lines that fewer people are likely to pick.",
+    structure: "Disjoint 5 Bankers + 2 Legs entries at HK$5 per line, covering up to all 49 balls; extra tickets follow an affine-plane wheel so every pair of balls appears together at most once per cycle. Balls are sampled so whole lines have low crowd demand. That does not change the odds; it only affects how a 1st–3rd prize would be shared.",
   },
   breakeven: {
     label: "Maximize breakeven",
-    objective: "Maximize P(payout ≥ budget) in a single draw.",
-    structure: "Disjoint entries whose cheapest win already returns the budget; 4 disjoint singles at budget/4 when the budget is a multiple of HK$40.",
+    objective: "Maximize P(payout ≥ budget) in a single draw, using lines that fewer people are likely to pick.",
+    structure: "Disjoint entries whose cheapest win already returns the budget; 4 disjoint singles at budget/4 when the budget is a multiple of HK$40. Balls are sampled so whole lines have low crowd demand. That does not change the odds; it only affects how a 1st–3rd prize would be shared.",
   },
 };
 
@@ -92,40 +92,74 @@ export function jackpotTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROW
   return tickets;
 }
 
+// --- Quiet balls on a fixed structure ------------------------------------------
+
+/** Tickets and their lines on slots 1–49 instead of balls. Fixed per budget. */
+interface Structure {
+  tickets: readonly Ticket[];
+  lines: readonly number[][];
+}
+
+/** Builds each budget's structure once. */
+function cachedStructure(build: (budgetHkd: number) => Ticket[]): (budgetHkd: number) => Structure {
+  const cache = new Map<number, Structure>();
+  return (budgetHkd) => {
+    let structure = cache.get(budgetHkd);
+    if (!structure) {
+      const tickets = build(budgetHkd);
+      cache.set(budgetHkd, (structure = { tickets, lines: tickets.flatMap(ticketLines) }));
+    }
+    return structure;
+  };
+}
+
+/** Relabels a structure's slots with balls whose lines have low crowd demand. */
+function withQuietBalls({ tickets, lines }: Structure, crowd: CrowdModel, seed: number): Ticket[] {
+  if (!tickets.length) return [];
+  const ballAt = sampleQuietAssignment(lines, crowd, seed);
+  return tickets.map((ticket) => ({
+    ...ticket,
+    bankers: sortBalls(ticket.bankers.map((slot) => ballAt[slot])),
+    legs: sortBalls(ticket.legs.map((slot) => ballAt[slot])),
+  }));
+}
+
 // --- Any prize ---------------------------------------------------------------
 
-const PLANE = 7; // 49 balls = points of the affine plane over Z7
+const PLANE = 7; // 49 slots = points of the affine plane over Z7
 const GROUPS_PER_CYCLE = PLANE * (PLANE + 1); // 8 parallel classes × 7 lines = 56
 const LEG_PAIRS = 3; // disjoint leg pairs per 7-set, so lines never repeat
 export const MAX_ANY_PRIZE_TICKETS = GROUPS_PER_CYCLE * LEG_PAIRS;
 
 /**
- * 5 Bankers + 2 Legs tickets at HK$5/line. The first 7 tickets partition 1–49
- * (balls dealt hot→cold round-robin so each ticket mixes hot and cold). Later
- * tickets use the other parallel classes of the affine plane AG(2,7), where any
- * two balls share exactly one 7-set, then rotate the leg pair.
+ * 5 Bankers + 2 Legs tickets at HK$5/line, on slots 1–49 rather than balls.
+ * The first 7 tickets partition the slots. Later tickets use the other parallel
+ * classes of the affine plane AG(2,7), where any two slots share exactly one
+ * 7-set, then rotate the leg pair.
  */
-export function anyPrizeTickets(budgetHkd: number, counts: readonly number[]): Ticket[] {
+const anyPrizeStructure = cachedStructure((budgetHkd) => {
   const ticketCount = Math.min(Math.floor(budgetHkd / (2 * PARTIAL_UNIT_HKD)), MAX_ANY_PRIZE_TICKETS);
-  const ranking = hotToCold(counts);
-  // Point (x, y): x = class-0 group, y = position within the group (hottest first).
-  const grid = dealIntoGroups(ranking, new Array(PLANE).fill(PLANE)).map((group) => byRank(group, ranking));
+  // Point (x, y): x = class-0 group, y = position within the group.
+  const slot = (x: number, y: number) => y * PLANE + x + 1;
   const tickets: Ticket[] = [];
   for (let index = 0; index < ticketCount; index++) {
     const cycle = Math.floor(index / GROUPS_PER_CYCLE);
     const within = index % GROUPS_PER_CYCLE;
     const parallelClass = Math.floor(within / PLANE);
     const offset = within % PLANE;
-    const points = Array.from({ length: PLANE }, (_, x) =>
-      parallelClass === 0 ? grid[offset][x] : grid[x][((parallelClass - 1) * x + offset) % PLANE],
-    );
-    const group = byRank(points, ranking);
-    const legStart = PLANE - 2 * (cycle + 1); // cycle 0: two coldest are legs
+    const group = sortBalls(Array.from({ length: PLANE }, (_, x) =>
+      parallelClass === 0 ? slot(offset, x) : slot(x, ((parallelClass - 1) * x + offset) % PLANE),
+    ));
+    const legStart = PLANE - 2 * (cycle + 1);
     const legs = group.slice(legStart, legStart + 2);
-    const bankers = group.filter((ball) => !legs.includes(ball));
-    tickets.push({ kind: "banker", bankers: sortBalls(bankers), legs: sortBalls(legs), lineStakeHkd: PARTIAL_UNIT_HKD });
+    tickets.push({ kind: "banker", bankers: group.filter((point) => !legs.includes(point)), legs, lineStakeHkd: PARTIAL_UNIT_HKD });
   }
   return tickets;
+});
+
+/** The any-prize structure with balls sampled for low whole-line crowd demand. */
+export function anyPrizeTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROWD_MODEL, seed = 0): Ticket[] {
+  return withQuietBalls(anyPrizeStructure(budgetHkd), crowd, seed);
 }
 
 // --- Breakeven ---------------------------------------------------------------
@@ -163,13 +197,12 @@ function shapeCandidates(budgetHkd: number): Omit<BreakevenShape, "probability">
   return candidates;
 }
 
-function shapeTickets(shape: Omit<BreakevenShape, "probability">, groups: readonly number[][]): Ticket[] {
-  return groups.slice(0, shape.ticketCount).map((group) => ({
-    kind: shape.kind,
-    bankers: sortBalls(group.slice(0, shape.bankerCount)),
-    legs: sortBalls(group.slice(shape.bankerCount)),
-    lineStakeHkd: shape.lineStakeHkd,
-  }));
+/** Disjoint tickets of one shape on consecutive slots from 1. */
+function shapeTickets({ kind, bankerCount, selections, ticketCount, lineStakeHkd }: Omit<BreakevenShape, "probability">): Ticket[] {
+  return Array.from({ length: ticketCount }, (_, index) => {
+    const group = Array.from({ length: selections }, (_, position) => index * selections + position + 1);
+    return { kind, bankers: group.slice(0, bankerCount), legs: group.slice(bankerCount), lineStakeHkd };
+  });
 }
 
 const breakevenCache = new Map<number, BreakevenShape>();
@@ -186,13 +219,9 @@ const breakevenCache = new Map<number, BreakevenShape>();
 export function optimalBreakevenShape(budgetHkd: number): BreakevenShape {
   const cached = breakevenCache.get(budgetHkd);
   if (cached) return cached;
-  const sequential = Array.from({ length: BALL_COUNT }, (_, index) => index + 1);
   let best: BreakevenShape | null = null;
   for (const candidate of shapeCandidates(budgetHkd)) {
-    const groups = Array.from({ length: candidate.ticketCount }, (_, index) =>
-      sequential.slice(index * candidate.selections, (index + 1) * candidate.selections),
-    );
-    const { breakeven } = evaluatePortfolio(shapeTickets(candidate, groups), DEFAULT_PRIZE_TABLE, budgetHkd);
+    const { breakeven } = evaluatePortfolio(shapeTickets(candidate), DEFAULT_PRIZE_TABLE, budgetHkd);
     if (!best || breakeven > best.probability + 1e-12) best = { ...candidate, probability: breakeven };
   }
   if (!best) throw new Error(`No breakeven structure fits HK$${budgetHkd}`);
@@ -200,17 +229,11 @@ export function optimalBreakevenShape(budgetHkd: number): BreakevenShape {
   return best;
 }
 
-/**
- * Fills the optimal breakeven shape with balls: a hot/cold alternating order
- * dealt round-robin so each disjoint ticket mixes hot and cold balls; within a
- * ticket the hotter balls are bankers. Ball choice does not change probability.
- */
-export function breakevenTickets(budgetHkd: number, counts: readonly number[]): Ticket[] {
-  const shape = optimalBreakevenShape(budgetHkd);
-  const ranking = hotToCold(counts);
-  const groups = dealIntoGroups(balancedOrder(counts), new Array(shape.ticketCount).fill(shape.selections))
-    .map((group) => byRank(group, ranking));
-  return shapeTickets(shape, groups);
+const breakevenStructure = cachedStructure((budgetHkd) => shapeTickets(optimalBreakevenShape(budgetHkd)));
+
+/** The optimal breakeven shape with balls sampled for low whole-line crowd demand. */
+export function breakevenTickets(budgetHkd: number, crowd: CrowdModel = PRIOR_CROWD_MODEL, seed = 0): Ticket[] {
+  return withQuietBalls(breakevenStructure(budgetHkd), crowd, seed);
 }
 
 // --- Shared ------------------------------------------------------------------
@@ -219,26 +242,27 @@ function sortBalls(balls: number[]): number[] {
   return [...balls].sort((left, right) => left - right);
 }
 
+/** Keeps any-prize and breakeven tickets apart when they share a structure (HK$10 and HK$20). */
+const BREAKEVEN_SEED_OFFSET = 7919;
+
 /**
- * Builds a strategy's tickets. `counts` (recent main-number frequencies) only
- * spread ball choice for the coverage strategies; fixed 4th–7th prizes do not
- * depend on how popular a line is. The jackpot strategy uses the crowd model.
+ * Builds a strategy's tickets. Each strategy keeps its own structure, which
+ * sets the odds. The crowd model and draw seed only decide which balls fill it.
  */
-export function buildPortfolio(
-  id: StrategyId,
-  budgetHkd: number,
-  counts: readonly number[],
-  crowd: CrowdModel = PRIOR_CROWD_MODEL,
-  seed = 0,
-): Ticket[] {
+export function buildPortfolio(id: StrategyId, budgetHkd: number, crowd: CrowdModel = PRIOR_CROWD_MODEL, seed = 0): Ticket[] {
   if (id === "jackpot") return jackpotTickets(budgetHkd, crowd, seed);
-  if (id === "anyPrize") return anyPrizeTickets(budgetHkd, counts);
-  return breakevenTickets(budgetHkd, counts);
+  if (id === "anyPrize") return anyPrizeTickets(budgetHkd, crowd, seed);
+  return breakevenTickets(budgetHkd, crowd, seed + BREAKEVEN_SEED_OFFSET);
 }
 
 const probabilityCache = new Map<string, PortfolioProbabilities>();
 
-/** Multiple jackpot tickets can have different overlap across seeds. */
+/**
+ * Multiple jackpot tickets can have different overlap across seeds. Any-prize
+ * and breakeven portfolios are relabelings of one structure per budget, so
+ * their odds never depend on the balls. The simulated any-prize case is run on
+ * the structure itself, so its estimate does not depend on them either.
+ */
 export function strategyProbabilities(
   id: StrategyId,
   budgetHkd: number,
@@ -249,7 +273,7 @@ export function strategyProbabilities(
   const key = `${id}|${budgetHkd}|${prizes.join(",")}|${layout}`;
   let result = probabilityCache.get(key);
   if (!result) {
-    result = evaluatePortfolio(tickets, prizes, budgetHkd);
+    result = evaluatePortfolio(id === "anyPrize" ? anyPrizeStructure(budgetHkd).tickets : tickets, prizes, budgetHkd);
     if (probabilityCache.size > 500) probabilityCache.clear();
     probabilityCache.set(key, result);
   }

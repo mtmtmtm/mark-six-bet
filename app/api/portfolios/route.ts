@@ -14,8 +14,8 @@ export function GET() {
     endpoints: [
       {
         path: "/api/portfolios/recommend",
-        params: { budget, window: `draws used for hot/cold, 1–10000, default ${DEFAULT_WINDOW}` },
-        description: "Concrete tickets for the upcoming draw for each strategy, with exact or simulated probabilities, expected payout, and rationale.",
+        params: { budget, window: `draws used for the hot/cold display, 1–10000, default ${DEFAULT_WINDOW}` },
+        description: "Concrete tickets for the upcoming draw for each strategy, with exact or simulated probabilities, expected payout, and rationale. recommendedStakeHkd is 0 when the draw gate says skip.",
         example: `/api/portfolios/recommend?budget=${DEFAULT_BUDGET_HKD}`,
       },
       {
@@ -24,9 +24,9 @@ export function GET() {
           budget,
           from: "YYYY-MM-DD inclusive, default earliest draw",
           to: "YYYY-MM-DD inclusive, default latest draw",
-          window: `preceding draws used to pick balls, 1–10000, default ${DEFAULT_WINDOW}`,
+          window: `echoed back; no longer affects results, 1–10000, default ${DEFAULT_WINDOW}`,
         },
-        description: "Walk-forward simulation of each strategy over historical draws: equity curve, summary, and win-way timeline.",
+        description: "Walk-forward simulation of each strategy over historical draws: expected return and loss per year, equity curve, summary, win-way timeline, and draw-gate comparison.",
         example: `/api/portfolios/backtest?budget=${DEFAULT_BUDGET_HKD}&from=2025-01-01`,
       },
     ],

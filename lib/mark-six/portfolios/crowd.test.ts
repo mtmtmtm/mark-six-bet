@@ -24,7 +24,6 @@ import { ticketLines } from "./tickets";
 
 const near = (actual: number, expected: number, tolerance: number) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not within ${tolerance} of ${expected}`);
-const flatCounts = new Array(50).fill(0);
 const p = lineTierProbabilities();
 
 /** Log demand used to generate synthetic dividends: month and birthday numbers crowded, high sums not. */
@@ -142,7 +141,7 @@ describe("1st-prize sharing", () => {
     };
     const prizes = [0, 13_000_000, ...DEFAULT_PRIZE_TABLE.slice(2)];
     for (const id of STRATEGY_IDS) {
-      const tickets = buildPortfolio(id, 70, flatCounts, model);
+      const tickets = buildPortfolio(id, 70, model);
       const result = portfolioCrowd(tickets, model, prizes, assumptions);
       assert.ok(result.expectedPayoutHkd <= result.expectedPayoutNoSharingHkd, id);
       assert.equal(result.perTicket.length, tickets.length);
@@ -192,7 +191,7 @@ describe("seeded sampling helpers", () => {
 describe("jackpot samples the low-demand band", () => {
   const model = fitCrowdModel(syntheticDraws(300));
   const linesOf = (id: (typeof STRATEGY_IDS)[number], budget: number, seed?: number) =>
-    buildPortfolio(id, budget, flatCounts, model, seed).flatMap(ticketLines);
+    buildPortfolio(id, budget, model, seed).flatMap(ticketLines);
   const meanDemand = (lines: number[][]) => lines.reduce((sum, line) => sum + relativeDemand(model, line), 0) / lines.length;
   const seeds = [1, 2, 3, 7, 11, 42, 99, 2026];
 
@@ -213,13 +212,11 @@ describe("jackpot samples the low-demand band", () => {
     assert.ok(differing >= pairs.length - 1, `only ${differing}/${pairs.length} seed pairs differ`);
   });
 
-  it("keeps lines well below average demand and below any-prize", () => {
+  it("keeps lines well below average demand", () => {
     for (const budget of [10, 70, 230]) {
-      const anyPrize = meanDemand(linesOf("anyPrize", budget));
       for (const seed of seeds) {
         const jackpot = meanDemand(linesOf("jackpot", budget, seed));
         assert.ok(jackpot < 0.8, `jackpot demand ${jackpot} at ${budget}/${seed}`);
-        assert.ok(jackpot < anyPrize, `jackpot ${jackpot} vs anyPrize ${anyPrize} at ${budget}/${seed}`);
         assert.ok(Math.log2(jackpot) < 0, "crowd score should be negative");
       }
     }

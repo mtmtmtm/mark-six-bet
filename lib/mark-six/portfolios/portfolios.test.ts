@@ -15,7 +15,6 @@ const multiple = (start: number, size: number, stake = 5): Ticket => ({ kind: "m
 const fiveTwo = (start: number): Ticket => ({ kind: "banker", bankers: range(start, 5), legs: range(start + 5, 2), lineStakeHkd: 5 });
 const near = (actual: number, expected: number, tolerance = 5e-5) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not within ${tolerance} of ${expected}`);
-const flatCounts = new Array(50).fill(0);
 
 describe("probabilities match the strategy notes", () => {
   it("any-prize table for HK$70", () => {
@@ -75,7 +74,7 @@ describe("strategy portfolios", () => {
   it("are legal, within budget, and never repeat a line", () => {
     for (const budget of [10, 15, 20, 30, 40, 55, 70, 100, 230, 400, 1000]) {
       for (const id of STRATEGY_IDS) {
-        const tickets = buildPortfolio(id, budget, flatCounts);
+        const tickets = buildPortfolio(id, budget);
         assert.ok(tickets.length > 0, `${id} at ${budget}`);
         for (const ticket of tickets) assert.equal(ticketError(ticket), null, `${id} at ${budget}`);
         const stake = tickets.reduce((sum, ticket) => sum + ticketCost(ticket), 0);
@@ -88,7 +87,7 @@ describe("strategy portfolios", () => {
   });
 
   it("any-prize covers all 49 balls with 7 disjoint tickets at HK$70", () => {
-    const tickets = buildPortfolio("anyPrize", 70, flatCounts);
+    const tickets = buildPortfolio("anyPrize", 70);
     const balls = tickets.flatMap((ticket) => [...ticket.bankers, ...ticket.legs]);
     assert.equal(tickets.length, 7);
     assert.equal(new Set(balls).size, 49);
@@ -113,7 +112,7 @@ describe("strategy portfolios", () => {
   it("jackpot leans away from birthday numbers without banning them", () => {
     // Soft preference: a quiet ball ≤ 31 may be sampled, but lines stay below average demand.
     for (const seed of [1, 2, 3, 42]) {
-      const tickets = buildPortfolio("jackpot", 70, flatCounts, PRIOR_CROWD_MODEL, seed);
+      const tickets = buildPortfolio("jackpot", 70, PRIOR_CROWD_MODEL, seed);
       const lines = tickets.flatMap(ticketLines);
       const mean = lines.reduce((sum, line) => sum + relativeDemand(PRIOR_CROWD_MODEL, line), 0) / lines.length;
       assert.ok(mean < 1, `seed ${seed} mean demand ${mean}`);
@@ -122,8 +121,8 @@ describe("strategy portfolios", () => {
   });
 
   it("jackpot is reproducible by seed and passes the seed through buildPortfolio", () => {
-    assert.deepEqual(buildPortfolio("jackpot", 70, flatCounts, PRIOR_CROWD_MODEL, 5), jackpotTickets(70, PRIOR_CROWD_MODEL, 5));
-    assert.deepEqual(buildPortfolio("jackpot", 230, flatCounts, PRIOR_CROWD_MODEL, 9), buildPortfolio("jackpot", 230, flatCounts, PRIOR_CROWD_MODEL, 9));
+    assert.deepEqual(buildPortfolio("jackpot", 70, PRIOR_CROWD_MODEL, 5), jackpotTickets(70, PRIOR_CROWD_MODEL, 5));
+    assert.deepEqual(buildPortfolio("jackpot", 230, PRIOR_CROWD_MODEL, 9), buildPortfolio("jackpot", 230, PRIOR_CROWD_MODEL, 9));
   });
 });
 
