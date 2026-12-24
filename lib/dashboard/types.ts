@@ -69,6 +69,10 @@ export interface NormalizedStrategy {
   slipGroups: BallGroup[];
   expectedReturn: ExpectedReturn;
   crowd: CrowdShare | null;
+  /** Plan cost if the tickets were bought. Stays filled on skip. */
+  stakeHkd: number | null;
+  /** Stake the gate recommends. 0 on skip. Null when the payload omitted it. */
+  recommendedStakeHkd: number | null;
 }
 
 export interface NormalizedRecommend {
@@ -114,7 +118,7 @@ export interface CrowdShare {
   note: string | null;
 }
 
-export type GateAction = "skip" | "small" | "play";
+export type GateAction = "skip" | "play";
 
 /** Next-draw stake gate. Absent when the math engine has not published one. */
 export interface DrawGate {
@@ -122,6 +126,18 @@ export interface DrawGate {
   /** HKD expected back per HK$100, when the payload includes a return figure. */
   perHundredHkd: number | null;
   rationale: string | null;
+}
+
+/**
+ * Model expectation for one backtest path. Missing or unpublished figures stay null.
+ * centsBack is HKD expected back per HK$100 after normalising the payload.
+ */
+export interface PathExpected {
+  payoutHkd: number | null;
+  centsBack: number | null;
+  /** HKD expected back per HK$100 staked. */
+  perHundredHkd: number | null;
+  lossPerYearHkd: number | null;
 }
 
 export interface ReturnBand {
@@ -142,6 +158,7 @@ export interface GateSeries {
   points: EquityPoint[];
   stats: MoneyStats;
   skippedDraws: number | null;
+  expected: PathExpected | null;
 }
 
 export interface MoneyStats {
@@ -164,6 +181,8 @@ export interface NormalizedBacktest {
   tiers: TierHit[];
   payoutDraws: number;
   payoutKnown: boolean;
+  /** Always-play model expectation. Null when the payload omitted it. */
+  alwaysExpected: PathExpected | null;
   /** Null when this build has no gate-filtered curve or totals. */
   gateSeries: GateSeries | null;
 }

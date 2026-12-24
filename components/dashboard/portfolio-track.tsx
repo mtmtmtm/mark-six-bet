@@ -1,8 +1,8 @@
 import { EquityChart } from "@/components/dashboard/equity-chart";
 import { ViewModeToggle } from "@/components/dashboard/view-mode-toggle";
 import { alignCurves } from "@/lib/dashboard/curve";
-import { formatHkd, formatPct, type BacktestViewMode } from "@/lib/dashboard/format";
-import { displayStats, hasGateSeries } from "@/lib/dashboard/returns";
+import { formatHkd, formatPerHundred, type BacktestViewMode } from "@/lib/dashboard/format";
+import { displayStats, hasGateSeries, pastResultsLuckNote } from "@/lib/dashboard/returns";
 import type { LoadState, NormalizedBacktest } from "@/lib/dashboard/types";
 
 function namedStrategies(strategies: readonly NormalizedBacktest[], labels: ReadonlyMap<string, string>): NormalizedBacktest[] {
@@ -68,26 +68,36 @@ export function PortfolioTrack({
         <p className="mb-3 text-sm text-ink-soft">
           Gate-filtered totals are not in this snapshot yet. Showing always-play numbers.
         </p>
-      ) : (
-        <dl className="mb-3 grid gap-3 sm:grid-cols-3">
-          {strategies.map((strategy) => {
-            const shown = displayStats(strategy, viewMode);
-            return (
-              <div key={strategy.id}>
-                <dt className="text-sm font-medium">{strategy.label}</dt>
-                <dd className="num mt-1 text-sm">
-                  {formatPct(shown.stats.roi)} · {formatHkd(shown.stats.netPnlHkd)}
-                </dd>
-                <dd className="text-xs text-ink-soft">
-                  {shown.usingGate
-                    ? `Gate filtered${shown.gate?.skippedDraws != null ? ` · skipped ${shown.gate.skippedDraws.toLocaleString("en-HK")}` : ""}`
-                    : "Always play"}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-      )}
+      ) : null}
+
+      <dl className="mb-3 grid gap-3 sm:grid-cols-3">
+        {strategies.map((strategy) => {
+          const shown = displayStats(strategy, viewMode);
+          const luck = pastResultsLuckNote(strategy.tiers, strategy.stats.drawCount);
+          return (
+            <div key={strategy.id}>
+              <dt className="text-sm font-medium">{strategy.label}</dt>
+              <dd className="num mt-1 font-display text-2xl leading-none tracking-tight">
+                {formatPerHundred(shown.expected?.perHundredHkd ?? null)}
+              </dd>
+              <dd className="mt-1 text-xs text-ink-soft">Expected back per HK$100</dd>
+              <dd className="num mt-1 text-sm">
+                Expected loss per year {formatHkd(shown.expected?.lossPerYearHkd ?? null)}
+              </dd>
+              <dd className="mt-2 text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
+                Past results
+              </dd>
+              <dd className="num mt-1 text-sm">{formatHkd(shown.stats.netPnlHkd)}</dd>
+              <dd className="text-xs text-ink-soft">
+                {shown.usingGate
+                  ? `Gate filtered${shown.gate?.skippedDraws != null ? ` · skipped ${shown.gate.skippedDraws.toLocaleString("en-HK")}` : ""}`
+                  : "Always play"}
+              </dd>
+              {luck ? <dd className="mt-1 text-xs leading-snug text-ink-soft">{luck}</dd> : null}
+            </div>
+          );
+        })}
+      </dl>
 
       <EquityChart
         key={`${budget}-${viewMode}`}

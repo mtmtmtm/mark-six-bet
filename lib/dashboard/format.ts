@@ -1,5 +1,5 @@
-import { HONG_KONG_TIME_ZONE } from "@/lib/mark-six/dates";
-import type { Tone } from "@/lib/dashboard/types";
+import { hongKongDate, HONG_KONG_TIME_ZONE } from "@/lib/mark-six/dates";
+import type { CrowdShare, Tone } from "@/lib/dashboard/types";
 
 /** Desk bounds match the portfolio API (`lib/mark-six/portfolios/strategies.ts`). */
 export const DEFAULT_BUDGET_HKD = 20;
@@ -144,5 +144,46 @@ export function formatPerHundred(hkdBack: number | null | undefined): string {
   const rounded = Math.round(hkdBack * 10) / 10;
   const digits = Number.isInteger(rounded) ? 0 : 1;
   return `HK$${rounded.toLocaleString("en-HK", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+}
+
+/**
+ * Crowd score is log2(relativeDemand): 0 is an average line, negative is less crowded.
+ * Prefer relative demand in plain words.
+ */
+export function crowdDemandWords(crowd: CrowdShare): string | null {
+  const demand = crowd.relativeDemand !== null && crowd.relativeDemand > 0
+    ? crowd.relativeDemand
+    : crowd.crowdScore !== null
+      ? 2 ** crowd.crowdScore
+      : null;
+  if (demand === null || !Number.isFinite(demand) || demand <= 0) return crowd.note;
+  const percent = Math.round(Math.abs(1 - demand) * 100);
+  if (percent < 5) return "About as many people hold these numbers as average.";
+  if (demand < 1) return `About ${percent}% fewer people hold these numbers than average.`;
+  return `About ${percent}% more people hold these numbers than average.`;
+}
+
+/** Show data age near the gate when the snapshot is stale or predates today's draw. */
+export function dataAgeNote(
+  lastScrapeAt: string | null | undefined,
+  nextDrawDate: string | null | undefined,
+  now = Date.now(),
+): string | null {
+  if (!lastScrapeAt) return null;
+  const scraped = Date.parse(lastScrapeAt);
+  if (!Number.isFinite(scraped)) return null;
+  const hours = (now - scraped) / 3_600_000;
+  const scrapeDay = hongKongDate(new Date(scraped));
+  const today = hongKongDate(new Date(now));
+  const olderThanDay = hours > 24;
+  const predatesDrawDay = Boolean(nextDrawDate && nextDrawDate === today && scrapeDay < today);
+  if (!olderThanDay && !predatesDrawDay) return null;
+  const when = formatWhen(lastScrapeAt);
+  if (olderThanDay && predatesDrawDay) {
+    return `Draw data is from ${when}, more than a day old and before today's draw.`;
+  }
+  if (predatesDrawDay) return `Draw data is from ${when}, before today's draw day.`;
+  const wholeHours = Math.max(24, Math.floor(hours));
+  return `Draw data is from ${when}, about ${wholeHours.toLocaleString("en-HK")} hours old.`;
 }
 

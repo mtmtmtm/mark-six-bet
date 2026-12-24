@@ -142,7 +142,7 @@ export function StrategyPlans({
   return (
     <section id="plans" className="mt-20 scroll-mt-8 sm:mt-28" aria-busy={state.status === "loading" ? true : undefined}>
       <SectionHeading kicker={kicker} title={`Three ways to spend ${formatHkd(budget)}`}>
-        Jackpot, any prize, or a stake returned. Pick an approach to see the ticket plan.
+        Jackpot, any prize, or a stake returned. Ball choice uses crowd avoidance. Pick an approach to see the ticket plan.
       </SectionHeading>
 
       {state.status === "loading" ? <p className="mt-8 text-ink-soft">Reading ticket plans…</p> : null}
