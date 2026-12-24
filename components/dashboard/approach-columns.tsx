@@ -4,22 +4,31 @@ import type { CSSProperties } from "react";
 import { TicketSlip } from "@/components/dashboard/ticket-slip";
 import { ViewModeToggle } from "@/components/dashboard/view-mode-toggle";
 import {
+  crowdDemandWords,
   formatCount,
   formatHkd,
-  formatPct,
   formatPerHundred,
-  resultWord,
   TONE_NAME,
   type BacktestViewMode,
 } from "@/lib/dashboard/format";
-import { allBelowStake, displayStats, leastNegativeId, returnBands, returnGloss } from "@/lib/dashboard/returns";
+import {
+  allBelowStake,
+  displayStats,
+  leastNegativeId,
+  pastResultsLuckNote,
+  recommendedStakeHkd,
+  returnBands,
+  returnGloss,
+} from "@/lib/dashboard/returns";
 import type {
   CrowdShare,
+  DrawGate,
   ExpectedReturn,
   LoadState,
   NormalizedBacktest,
   NormalizedRecommend,
   NormalizedStrategy,
+  PathExpected,
   ProbabilityItem,
   ReturnBand,
   TierHit,
@@ -34,9 +43,9 @@ const FEATURED: Record<Tone, RegExp> = {
 };
 
 const FALLBACK_AIMS = [
-  { id: "jackpot", tone: "jackpot" as const, title: "1st prize", text: "Max distinct 6-number lines at HK$5 PUI." },
-  { id: "anyPrize", tone: "any" as const, title: "Any prize", text: "Disjoint 5+2 tickets covering as many of 1–49 as possible." },
-  { id: "breakeven", tone: "even" as const, title: "Breakeven", text: "Structure for P(payout ≥ budget), often 4 disjoint singles." },
+  { id: "jackpot", tone: "jackpot" as const, title: "1st prize", text: "Lines chosen to avoid commonly held numbers. Odds stay the same." },
+  { id: "anyPrize", tone: "any" as const, title: "Any prize", text: "Cover as many of 1–49 as the budget allows, with little overlap." },
+  { id: "breakeven", tone: "even" as const, title: "Breakeven", text: "A few separate lines, so a small prize can return the stake." },
 ];
 
 function featuredProbability(strategy: NormalizedStrategy): ProbabilityItem | null {
@@ -93,36 +102,33 @@ function BandSplit({ tiers }: { tiers: readonly TierHit[] }) {
   );
 }
 
-function formatCrowdScore(value: number): string {
-  if (value >= 0 && value <= 1) return `${Math.round(value * 100)}%`;
-  return value.toLocaleString("en-HK", { maximumFractionDigits: 2 });
-}
-
-function formatDemand(value: number): string {
-  const digits = Math.abs(value) >= 10 ? 1 : 2;
-  const text = value.toLocaleString("en-HK", { maximumFractionDigits: digits });
-  return value > 0 && value < 10 ? `${text}×` : text;
-}
-
 function CrowdNote({ crowd }: { crowd: CrowdShare }) {
-  const parts = [
-    crowd.crowdScore !== null ? `Crowd ${formatCrowdScore(crowd.crowdScore)}` : null,
-    crowd.relativeDemand !== null ? `Relative demand ${formatDemand(crowd.relativeDemand)}` : null,
-  ].filter((part): part is string => part !== null);
+  const words = crowdDemandWords(crowd);
   return (
     <p className="mt-2 text-xs leading-snug text-ink-soft">
-      {parts.length > 0 ? <span className="num text-ink">{parts.join(" · ")}. </span> : null}
+      {words ? <span className="text-ink">{words} </span> : null}
       Odds unchanged — a sharing prior, not a change in the chance of a win.
       {crowd.note ? ` ${crowd.note}` : ""}
     </p>
   );
 }
 
-function ReturnHero({ expected, leastNegative }: { expected: ExpectedReturn; leastNegative: boolean }) {
-  const gloss = returnGloss(expected.ratio);
-  if (expected.perHundredHkd === null && expected.payoutHkd === null) {
-    return <p className="mt-3 text-sm text-ink-soft">Expected return not in this plan.</p>;
+function expectedFromPlan(plan: ExpectedReturn): PathExpected | null {
+  if (plan.perHundredHkd === null && plan.payoutHkd === null) return null;
+  return {
+    payoutHkd: plan.payoutHkd,
+    centsBack: plan.perHundredHkd,
+    perHundredHkd: plan.perHundredHkd,
+    lossPerYearHkd: null,
+  };
+}
+
+function ReturnHero({ expected }: { expected: PathExpected | null }) {
+  if (!expected || (expected.perHundredHkd === null && expected.payoutHkd === null && expected.lossPerYearHkd === null)) {
+    return <p className="mt-3 text-sm text-ink-soft">Expected return not in this record.</p>;
   }
+  const ratio = expected.perHundredHkd !== null ? expected.perHundredHkd / 100 : null;
+  const gloss = returnGloss(ratio);
   return (
     <div className="mt-3">
       {expected.perHundredHkd !== null ? (
@@ -132,23 +138,22 @@ function ReturnHero({ expected, leastNegative }: { expected: ExpectedReturn; lea
           </p>
           <p className="mt-1 text-xs text-ink-soft">Expected back per HK$100</p>
         </>
-      ) : (
+      ) : expected.payoutHkd !== null ? (
         <>
           <p className="num font-display text-3xl leading-none tracking-tight" style={{ color: "var(--tone)" }}>
             {formatHkd(expected.payoutHkd)}
           </p>
-          <p className="mt-1 text-xs text-ink-soft">Expected back on this stake</p>
+          <p className="mt-1 text-xs text-ink-soft">Expected payout</p>
         </>
-      )}
-      {gloss ? (
-        <p className="mt-1 text-xs leading-snug">
-          {gloss}
-          {leastNegative ? " · Least negative" : ""}
+      ) : null}
+      {expected.lossPerYearHkd !== null ? (
+        <p className="num mt-2 text-sm">
+          Expected loss per year {formatHkd(expected.lossPerYearHkd)}
         </p>
-      ) : null}
-      {expected.perHundredHkd !== null && expected.payoutHkd !== null ? (
-        <p className="mt-1 text-xs text-ink-soft">About {formatHkd(expected.payoutHkd)} back on this stake</p>
-      ) : null}
+      ) : (
+        <p className="mt-2 text-xs text-ink-soft">Expected loss per year not in this record.</p>
+      )}
+      {gloss ? <p className="mt-1 text-xs leading-snug">{gloss}</p> : null}
     </div>
   );
 }
@@ -156,20 +161,24 @@ function ReturnHero({ expected, leastNegative }: { expected: ExpectedReturn; lea
 function ApproachColumn({
   strategy,
   track,
-  leastNegative,
   viewMode,
+  gate,
+  skip,
 }: {
   strategy: NormalizedStrategy;
   track: NormalizedBacktest | null;
-  leastNegative: boolean;
   viewMode: BacktestViewMode;
+  gate: DrawGate | null;
+  skip: boolean;
 }) {
   const featured = featuredProbability(strategy);
   const shown = track ? displayStats(track, viewMode) : null;
-  const word = shown ? resultWord(shown.stats.netPnlHkd) : null;
-  const resultClass = word === "Ahead" ? "text-jade" : word === "Behind" ? "text-vermilion" : "text-ink";
+  const expected = shown?.expected ?? expectedFromPlan(strategy.expectedReturn);
   const secondary = strategy.probabilities.filter((item) => item !== featured).slice(0, 2);
   const rationale = shortRationale(strategy.rationale);
+  const stake = recommendedStakeHkd(strategy, gate);
+  const luck = shown ? pastResultsLuckNote(track!.tiers, track!.stats.drawCount) : null;
+  const pastClass = shown?.stats.netPnlHkd != null && shown.stats.netPnlHkd < 0 ? "text-vermilion" : "text-ink";
 
   return (
     <article
@@ -179,7 +188,7 @@ function ApproachColumn({
       <header className="border-b border-line pb-3">
         <p className="text-[0.65rem] font-semibold tracking-[0.16em] text-ink-soft uppercase">{TONE_NAME[strategy.tone]}</p>
         <h2 className="mt-1 font-display text-xl leading-tight tracking-tight sm:text-2xl">{strategy.label}</h2>
-        <ReturnHero expected={strategy.expectedReturn} leastNegative={leastNegative} />
+        <ReturnHero expected={expected} />
       </header>
 
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm">
@@ -196,10 +205,10 @@ function ApproachColumn({
             <p className="num font-semibold">{formatCount(strategy.combinationCount, "line", "lines")}</p>
           </div>
         ) : null}
-        {strategy.budgetHkd !== null ? (
+        {stake !== null ? (
           <div>
-            <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Stake</p>
-            <p className="num font-semibold">{formatHkd(strategy.budgetHkd)}</p>
+            <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">Recommended stake</p>
+            <p className="num font-semibold">{formatHkd(stake)}</p>
           </div>
         ) : null}
         {secondary.map((item) => (
@@ -210,6 +219,9 @@ function ApproachColumn({
         ))}
       </div>
 
+      {skip ? (
+        <p className="mt-3 text-sm font-medium">The model says stake HK$0 on this draw.</p>
+      ) : null}
       {strategy.planText ? <p className="mt-3 text-sm leading-snug text-ink-soft">{strategy.planText}</p> : null}
       {rationale ? <p className="mt-2 text-sm leading-snug">{rationale}</p> : null}
       {strategy.tone === "jackpot" && strategy.crowd ? <CrowdNote crowd={strategy.crowd} /> : null}
@@ -221,17 +233,15 @@ function ApproachColumn({
       {shown ? (
         <footer className="mt-4 border-t border-line pt-3">
           <p className="text-[0.65rem] font-semibold tracking-[0.12em] text-ink-soft uppercase">
-            Backtest PnL · {shown.usingGate ? "gate filtered" : "always play"}
+            Past results · {shown.usingGate ? "gate filtered" : "always play"}
             {shown.stats.drawCount ? ` · ${shown.stats.drawCount.toLocaleString("en-HK")} draws` : ""}
             {shown.usingGate && shown.gate?.skippedDraws != null
               ? ` · skipped ${shown.gate.skippedDraws.toLocaleString("en-HK")}`
               : ""}
           </p>
-          <p className={`num mt-1 font-display text-2xl leading-none ${resultClass}`}>
-            <span className="mr-1.5 align-middle font-sans text-[0.65rem] font-semibold tracking-[0.12em] uppercase">{word}</span>
-            {formatPct(shown.stats.roi)}
+          <p className={`num mt-1 font-display text-2xl leading-none ${pastClass}`}>
+            {formatHkd(shown.stats.netPnlHkd)}
           </p>
-          <p className={`num mt-1 text-sm ${resultClass}`}>{formatHkd(shown.stats.netPnlHkd)}</p>
           <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
             <div className="flex justify-between gap-2">
               <dt className="text-ink-soft">Staked</dt>
@@ -242,6 +252,7 @@ function ApproachColumn({
               <dd className="num">{formatHkd(shown.stats.totalPayoutHkd)}</dd>
             </div>
           </dl>
+          {luck ? <p className="mt-2 text-[0.7rem] leading-snug text-ink-soft">{luck}</p> : null}
           {!shown.usingGate ? <BandSplit tiers={track!.tiers} /> : (
             <p className="mt-3 text-[0.65rem] leading-snug text-ink-soft">
               Prize-band hits stay on always-play (same tickets; only stake timing changes under the gate).
@@ -280,6 +291,8 @@ export function ApproachColumns({
   const loading = recommend.status === "loading" || backtest.status === "loading";
   const bestId = leastNegativeId(strategies);
   const belowStake = allBelowStake(strategies);
+  const gate = recommend.status === "ready" ? recommend.data.gate : null;
+  const skipReason = gate?.rationale?.trim() || "The recommended stake on this draw is HK$0.";
 
   return (
     <section id="plans" className="scroll-mt-4" aria-busy={loading || undefined}>
@@ -290,17 +303,25 @@ export function ApproachColumns({
               ? `Draw ${recommend.data.drawLabel}`
               : "Approaches"}
           </p>
-          <h1 className={skip ? "font-display text-xl tracking-tight" : "font-display text-2xl tracking-tight sm:text-3xl"}>
-            {skip ? "Optional ticket plans" : `Three ways to spend ${formatHkd(budget)}`}
-          </h1>
           {skip ? (
-            <p className="mt-1 text-sm text-ink-soft">The draw gate recommends keeping your budget.</p>
-          ) : belowStake ? (
-            <p className="mt-1 max-w-xl text-sm text-ink-soft">
-              Every approach expects less back than it stakes.
-              {bestId ? " Least negative is still a loss." : ""}
-            </p>
-          ) : null}
+            <>
+              <h1 className="font-display text-[clamp(2.4rem,7vw,3.6rem)] leading-none tracking-tight text-vermilion">SKIP</h1>
+              <p className="num mt-2 text-lg font-semibold">Recommended stake HK$0</p>
+              <p className="mt-1 max-w-xl text-sm leading-snug">{skipReason}</p>
+            </>
+          ) : (
+            <>
+              <h1 className="font-display text-2xl tracking-tight sm:text-3xl">
+                Three ways to spend {formatHkd(budget)}
+              </h1>
+              {belowStake ? (
+                <p className="mt-1 max-w-xl text-sm text-ink-soft">
+                  Every approach expects less back than it stakes.
+                  {bestId ? " The least negative expected return is still a loss." : ""}
+                </p>
+              ) : null}
+            </>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {skip && strategies.length > 0 ? (
@@ -311,7 +332,7 @@ export function ApproachColumns({
               aria-expanded={showSkipPlans}
               onClick={onToggleSkipPlans}
             >
-              {showSkipPlans ? "Hide plans" : "Show plans anyway"}
+              {showSkipPlans ? "Hide the tickets" : "See the tickets anyway"}
             </button>
           ) : null}
           <ViewModeToggle value={viewMode} onChange={onViewMode} />
@@ -353,6 +374,10 @@ export function ApproachColumns({
         </div>
       ) : null}
 
+      {skip && showSkipPlans && strategies.length > 0 ? (
+        <p className="mb-3 text-sm font-medium">The model says stake HK$0 on this draw.</p>
+      ) : null}
+
       {strategies.length > 0 ? (
         <div
           id="ticket-plans"
@@ -363,8 +388,9 @@ export function ApproachColumns({
               key={strategy.id}
               strategy={strategy}
               track={byId.get(strategy.id) ?? null}
-              leastNegative={strategy.id === bestId}
               viewMode={viewMode}
+              gate={gate}
+              skip={skip}
             />
           ))}
         </div>

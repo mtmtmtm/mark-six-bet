@@ -1,24 +1,22 @@
 "use client";
 
 import { BudgetControl } from "@/components/dashboard/budget-control";
-import { formatHkd, formatPerHundred, formatWhen } from "@/lib/dashboard/format";
+import { dataAgeNote, formatHkd, formatPerHundred, formatWhen } from "@/lib/dashboard/format";
 import type { DrawGate, GateAction, HotColdView, NumberCount, PrizeView, ScheduleResponse } from "@/lib/dashboard/types";
 
 const GATE_WORD: Record<GateAction, string> = {
   skip: "SKIP",
-  small: "SMALL",
   play: "PLAY",
 };
 
 const GATE_FALLBACK: Record<GateAction, string> = {
-  skip: "Skip this draw — expected return looks poor versus stake.",
-  small: "Small stake only — return is thin after sharing.",
-  play: "Play size. Expected return can still sit below the stake.",
+  skip: "Skip this draw. The estimated 1st prize is below the play threshold, so the recommended stake is HK$0.",
+  play: "Play this draw. Expected return can still sit below the stake.",
 };
 
 function gateLine(gate: DrawGate): string {
   const text = gate.rationale?.trim() || GATE_FALLBACK[gate.action];
-  return text.length > 180 ? `${text.slice(0, 177)}…` : text;
+  return text.length > 220 ? `${text.slice(0, 217)}…` : text;
 }
 
 function CompactBalls({ items, tone }: { items: readonly NumberCount[]; tone: "hot" | "cold" }) {
@@ -68,6 +66,7 @@ export function DeskHeader({
   const prizeForNext = prize !== null && (prize.drawId === null || next === null || prize.drawId === next.id);
   const amount = prizeForNext && prize ? prize.amountHkd : next?.estimatedFirstPrizeHkd ?? null;
   const jackpot = prizeForNext && prize?.jackpotHkd != null ? prize.jackpotHkd : next?.jackpotHkd ?? null;
+  const stale = dataAgeNote(schedule?.lastScrapeAt, next?.drawDate ?? null);
 
   return (
     <header className="desk-top">
@@ -85,17 +84,24 @@ export function DeskHeader({
               </p>
               {gate.action === "skip" ? (
                 <p className="num mt-1 text-lg font-semibold leading-snug">
-                  Skip keeps {formatHkd(budget)} · HK$100 kept per HK$100
+                  Recommended stake HK$0
                 </p>
-              ) : null}
+              ) : (
+                <p className="num mt-1 text-lg font-semibold leading-snug">
+                  Recommended stake {formatHkd(budget)}
+                </p>
+              )}
               <p className="mt-1 text-sm leading-snug text-paper/85">{gateLine(gate)}</p>
               {gate.perHundredHkd !== null ? (
                 <p className="num mt-1 text-sm text-paper/75">
                   ~{formatPerHundred(gate.perHundredHkd)} back per HK$100 (model)
                 </p>
               ) : null}
+              {stale ? <p className="mt-2 text-sm leading-snug text-[#ffd0c8]">{stale}</p> : null}
             </div>
           </div>
+        ) : stale ? (
+          <p className="text-sm leading-snug text-[#ffd0c8]">{stale}</p>
         ) : null}
 
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
@@ -162,18 +168,18 @@ export function DeskHeader({
           <div className="grid gap-3 border-t border-white/10 pt-4 sm:grid-cols-2">
             <div className="flex flex-wrap items-center gap-3">
               <p className="shrink-0 text-[0.65rem] font-semibold tracking-[0.16em] text-gold-bright/80 uppercase">
-                Hot · spread prior
+                Hot · history only
               </p>
               <CompactBalls items={hotCold.hot} tone="hot" />
             </div>
             <div className="flex flex-wrap items-center gap-3">
               <p className="shrink-0 text-[0.65rem] font-semibold tracking-[0.16em] text-gold-bright/80 uppercase">
-                Cold · spread prior
+                Cold · history only
               </p>
               <CompactBalls items={hotCold.cold} tone="cold" />
             </div>
             <p className="text-xs leading-snug text-paper/60 sm:col-span-2">
-              Counts from {hotCold.drawCount.toLocaleString("en-HK")} recent draws. A crowd and spread prior — not a forecast of the next balls.
+              Counts from {hotCold.drawCount.toLocaleString("en-HK")} recent draws. History only — these frequencies do not guide the ticket picks. Ball choice uses crowd avoidance. Odds stay the same for every combination.
             </p>
           </div>
         ) : null}

@@ -28,7 +28,7 @@ export async function loadPublicDesk(): Promise<PublicDesk> {
   const missing = [
     schedule ? null : "the draw schedule",
     prize ? null : "the prize estimate",
-    hotCold ? null : "hot and cold numbers",
+    hotCold ? null : "number frequency history",
   ].filter((item): item is string => item !== null);
   return {
     schedule,

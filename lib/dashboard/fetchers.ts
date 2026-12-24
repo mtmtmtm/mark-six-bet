@@ -5,14 +5,15 @@ import type { LoadState, NormalizedBacktest, NormalizedRecommend } from "@/lib/d
  * Portfolio routes from the math engine.
  *
  * GET /api/portfolios/recommend?budget=20
- *   { upcomingDraw, gate?, strategies: [{ id, label, budgetHkd, ticketPlan[], combinations,
- *     numbers, estimatedProbabilities, expectedReturnRatio, expectedPayoutHkd, rationale[],
- *     crowdScore?, relativeDemand? }] }
+ *   { upcomingDraw: { gate?: { action: "skip"|"play", rationale[] } },
+ *     strategies: [{ id, label, budgetHkd, stakeHkd, recommendedStakeHkd?, ticketPlan[],
+ *     combinations, numbers, estimatedProbabilities, expectedReturnRatio, expectedPayoutHkd,
+ *     rationale[], crowdScore?, relativeDemand? }] }
  *
  * GET /api/portfolios/backtest?budget=20
- *   { strategies: [{ id, equityCurve: [{ drawId, drawDate, stake, payout, pnl, equity }],
- *     summary: { totalStake, totalPayout, netPnl, winWays: { tierCounts } },
- *     gateFiltered?: { equityCurve, summary, skippedDraws } }] }
+ *   { strategies: [{ id, equityCurve, summary: { totalStake, totalPayout, netPnl, winWays },
+ *     gateFiltered?: { equityCurve, summary, skippedDraws, expected? } }],
+ *     drawGate?: { strategies: [{ id, alwaysPlay, gateFiltered }] } }
  */
 async function fetchJson(
   path: string,

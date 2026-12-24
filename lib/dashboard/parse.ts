@@ -14,6 +14,7 @@ import type {
   NormalizedRecommend,
   NormalizedStrategy,
   NumberCount,
+  PathExpected,
   PrizeView,
   ProbabilityItem,
   ScheduleResponse,
@@ -297,18 +298,29 @@ function crowdFrom(record: Record<string, unknown>): CrowdShare | null {
     ? firstNumber(nested, ["relativeDemand", "demand", "relativePopularity"])
     : firstNumber(record, ["relativeDemand"]);
   const note = nested
-    ? firstString(nested, ["note", "summary", "text"])
-    : firstString(record, ["crowdNote", "sharingNote"]);
+    ? firstString(nested, ["note", "summary", "text", "sharingDiscountNote"])
+    : firstString(record, ["crowdNote", "sharingNote", "sharingDiscountNote"]);
   if (crowdScore === null && relativeDemand === null && note === null) return null;
   return { crowdScore, relativeDemand, note };
 }
 
 function gateAction(value: string): GateAction | null {
   const text = value.trim().toLowerCase().replace(/[\s_]+/g, "-");
-  if (text === "skip" || text === "pass" || text === "sit" || text === "sit-out" || text === "sitout" || text === "avoid") return "skip";
-  if (text === "small" || text === "reduced" || text === "light" || text === "modest") return "small";
+  // Legacy "small" (and similar reduced-stake labels) now mean skip.
+  if (
+    text === "skip" || text === "pass" || text === "sit" || text === "sit-out" || text === "sitout" || text === "avoid"
+    || text === "small" || text === "reduced" || text === "light" || text === "modest"
+  ) return "skip";
   if (text === "play" || text === "bet" || text === "go") return "play";
   return null;
+}
+
+function gateRationale(value: Record<string, unknown>): string | null {
+  if (Array.isArray(value.rationale)) {
+    const first = value.rationale.find((item): item is string => typeof item === "string" && item.trim().length > 0);
+    return first ? first.trim() : null;
+  }
+  return firstString(value, ["rationale", "reason", "note", "summary"]);
 }
 
 function parseGate(value: unknown): DrawGate | null {
@@ -322,12 +334,41 @@ function parseGate(value: unknown): DrawGate | null {
   const action = gateAction(actionRaw);
   if (!action) return null;
   const money = expectedReturnFrom(value);
-  let rationale = firstString(value, ["rationale", "reason", "note", "summary"]);
-  if (!rationale && Array.isArray(value.rationale)) {
-    const parts = value.rationale.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
-    rationale = parts.length > 0 ? parts.map((part) => part.trim()).join(" ") : null;
-  }
-  return { action, perHundredHkd: money.perHundredHkd, rationale };
+  return { action, perHundredHkd: money.perHundredHkd, rationale: gateRationale(value) };
+}
+
+function readFieldNumber(record: Record<string, unknown>, key: string): number | null | undefined {
+  if (!(key in record)) return undefined;
+  const value = record[key];
+  if (value === null) return null;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  return null;
+}
+
+/** Values above 500 are cents per HK$100 (5400 → HK$54). Smaller figures are already HKD per HK$100. */
+function perHundredFromCentsBack(centsBack: number): number {
+  return centsBack > 500 ? centsBack / 100 : centsBack;
+}
+
+function looksLikePathExpected(value: Record<string, unknown>): boolean {
+  if ("hitRateAny" in value || "payoutPerDraw" in value || "hitRateBreakeven" in value) return false;
+  return "centsBack" in value || "lossPerYearHkd" in value || "payoutHkd" in value;
+}
+
+function pathExpectedFrom(record: Record<string, unknown>): PathExpected | null {
+  const nested = isRecord(record.expected) && looksLikePathExpected(record.expected) ? record.expected : null;
+  if (!nested) return null;
+  const payout = readFieldNumber(nested, "payoutHkd");
+  const cents = readFieldNumber(nested, "centsBack");
+  const loss = readFieldNumber(nested, "lossPerYearHkd");
+  const centsBack = cents === undefined ? null : cents;
+  return {
+    payoutHkd: payout === undefined ? null : payout,
+    centsBack,
+    perHundredHkd: centsBack === null ? null : Math.round(perHundredFromCentsBack(centsBack) * 10) / 10,
+    lossPerYearHkd: loss === undefined ? null : loss,
+  };
 }
 
 function gateFromPayload(payload: Record<string, unknown>): DrawGate | null {
@@ -376,6 +417,8 @@ function parseStrategy(value: unknown, index: number, seen: Set<string>): Normal
     slipGroups: allGroups,
     expectedReturn: expectedReturnFrom(value),
     crowd: crowdFrom(value),
+    stakeHkd: firstNumber(value, ["stakeHkd", "stake"]),
+    recommendedStakeHkd: firstNumber(value, ["recommendedStakeHkd", "recommendedStake"]),
   };
 }
 
@@ -713,7 +756,7 @@ function parseGateSeries(value: unknown): GateSeries | null {
   if (Array.isArray(value)) {
     const points = pointsFrom(value);
     if (points.length === 0) return null;
-    return { points, stats: curveStats(points), skippedDraws: null };
+    return { points, stats: curveStats(points), skippedDraws: null, expected: null };
   }
   if (!isRecord(value)) return null;
   const points = pointsFrom(value.equityCurve ?? value.curve ?? value.points);
@@ -721,13 +764,15 @@ function parseGateSeries(value: unknown): GateSeries | null {
   const applied = applySummary(curveStats(points), summary);
   const skipped = skippedDrawsFrom(summary);
   const { stats } = applied;
+  const expected = pathExpectedFrom(summary) ?? pathExpectedFrom(value);
   const useful = points.length > 0
     || skipped !== null
     || stats.roi !== null
     || stats.netPnlHkd !== null
-    || stats.totalStakeHkd !== null;
+    || stats.totalStakeHkd !== null
+    || expected !== null;
   if (!useful) return null;
-  return { points, stats, skippedDraws: skipped };
+  return { points, stats, skippedDraws: skipped, expected };
 }
 
 function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>): NormalizedBacktest | null {
@@ -745,6 +790,7 @@ function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>)
     payoutKnown = true;
     if (point.payout > 0) payoutDraws += 1;
   }
+  const summaryRecord = isRecord(value.summary) ? value.summary : value;
   return {
     id,
     label,
@@ -754,6 +800,7 @@ function parseBacktestStrategy(value: unknown, index: number, seen: Set<string>)
     tiers: applied.tiers,
     payoutDraws,
     payoutKnown,
+    alwaysExpected: pathExpectedFrom(summaryRecord) ?? pathExpectedFrom(value),
     gateSeries: parseGateSeries(gateNode(value)),
   };
 }
@@ -770,16 +817,28 @@ export function parseBacktest(value: unknown): NormalizedBacktest[] | null {
   // Top-level drawGate.strategies[].gateFiltered when the series is not on each strategy.
   const drawGate = isRecord(payload.drawGate) ? payload.drawGate : null;
   if (drawGate && Array.isArray(drawGate.strategies)) {
-    const byId = new Map<string, unknown>();
+    const byId = new Map<string, { gate: unknown; always: unknown }>();
     for (const item of drawGate.strategies) {
       if (!isRecord(item)) continue;
       const id = firstString(item, ["id", "key", "code"]);
-      if (id) byId.set(id, item.gateFiltered ?? item.gated ?? item);
+      if (!id) continue;
+      byId.set(id, {
+        gate: item.gateFiltered ?? item.gated ?? item,
+        always: item.alwaysPlay ?? item.always ?? null,
+      });
     }
     for (const strategy of strategies) {
-      if (strategy.gateSeries) continue;
-      const series = parseGateSeries(byId.get(strategy.id));
-      if (series) strategy.gateSeries = series;
+      const nodes = byId.get(strategy.id);
+      if (!nodes) continue;
+      if (!strategy.gateSeries) {
+        const series = parseGateSeries(nodes.gate);
+        if (series) strategy.gateSeries = series;
+      } else if (!strategy.gateSeries.expected && isRecord(nodes.gate)) {
+        strategy.gateSeries.expected = pathExpectedFrom(nodes.gate);
+      }
+      if (!strategy.alwaysExpected && isRecord(nodes.always)) {
+        strategy.alwaysExpected = pathExpectedFrom(nodes.always);
+      }
     }
   }
 
