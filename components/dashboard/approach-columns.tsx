@@ -28,7 +28,6 @@ import type {
   NormalizedBacktest,
   NormalizedRecommend,
   NormalizedStrategy,
-  PathExpected,
   ProbabilityItem,
   ReturnBand,
   TierHit,
@@ -113,47 +112,21 @@ function CrowdNote({ crowd }: { crowd: CrowdShare }) {
   );
 }
 
-function expectedFromPlan(plan: ExpectedReturn): PathExpected | null {
-  if (plan.perHundredHkd === null && plan.payoutHkd === null) return null;
-  return {
-    payoutHkd: plan.payoutHkd,
-    centsBack: plan.perHundredHkd,
-    perHundredHkd: plan.perHundredHkd,
-    lossPerYearHkd: null,
-  };
-}
-
-function ReturnHero({ expected }: { expected: PathExpected | null }) {
-  if (!expected || (expected.perHundredHkd === null && expected.payoutHkd === null && expected.lossPerYearHkd === null)) {
-    return <p className="mt-3 text-sm text-ink-soft">Expected return not in this record.</p>;
+/** This plan on the upcoming draw. Averages over past draws sit with the past results. */
+function ReturnHero({ plan, best }: { plan: ExpectedReturn; best: boolean }) {
+  if (plan.perHundredHkd === null && plan.payoutHkd === null) {
+    return <p className="mt-3 text-sm text-ink-soft">Expected return for this draw is not available.</p>;
   }
-  const ratio = expected.perHundredHkd !== null ? expected.perHundredHkd / 100 : null;
-  const gloss = returnGloss(ratio);
+  const gloss = returnGloss(plan.ratio);
   return (
     <div className="mt-3">
-      {expected.perHundredHkd !== null ? (
-        <>
-          <p className="num font-display text-3xl leading-none tracking-tight" style={{ color: "var(--tone)" }}>
-            {formatPerHundred(expected.perHundredHkd)}
-          </p>
-          <p className="mt-1 text-xs text-ink-soft">Expected back per HK$100</p>
-        </>
-      ) : expected.payoutHkd !== null ? (
-        <>
-          <p className="num font-display text-3xl leading-none tracking-tight" style={{ color: "var(--tone)" }}>
-            {formatHkd(expected.payoutHkd)}
-          </p>
-          <p className="mt-1 text-xs text-ink-soft">Expected payout</p>
-        </>
-      ) : null}
-      {expected.lossPerYearHkd !== null ? (
-        <p className="num mt-2 text-sm">
-          Expected loss per year {formatHkd(expected.lossPerYearHkd)}
-        </p>
-      ) : (
-        <p className="mt-2 text-xs text-ink-soft">Expected loss per year not in this record.</p>
-      )}
-      {gloss ? <p className="mt-1 text-xs leading-snug">{gloss}</p> : null}
+      <p className="num font-display text-3xl leading-none tracking-tight" style={{ color: "var(--tone)" }}>
+        {plan.perHundredHkd !== null ? formatPerHundred(plan.perHundredHkd) : formatHkd(plan.payoutHkd)}
+      </p>
+      <p className="mt-1 text-xs text-ink-soft">
+        {plan.perHundredHkd !== null ? "Expected back per HK$100 on this draw" : "Expected payout on this draw"}
+      </p>
+      {gloss ? <p className="mt-1 text-xs leading-snug">{gloss}{best ? ". Highest of these plans." : ""}</p> : null}
     </div>
   );
 }
@@ -164,16 +137,17 @@ function ApproachColumn({
   viewMode,
   gate,
   skip,
+  best,
 }: {
   strategy: NormalizedStrategy;
   track: NormalizedBacktest | null;
   viewMode: BacktestViewMode;
   gate: DrawGate | null;
   skip: boolean;
+  best: boolean;
 }) {
   const featured = featuredProbability(strategy);
   const shown = track ? displayStats(track, viewMode) : null;
-  const expected = shown?.expected ?? expectedFromPlan(strategy.expectedReturn);
   const secondary = strategy.probabilities.filter((item) => item !== featured).slice(0, 2);
   const rationale = shortRationale(strategy.rationale);
   const stake = recommendedStakeHkd(strategy, gate);
@@ -188,7 +162,7 @@ function ApproachColumn({
       <header className="border-b border-line pb-3">
         <p className="text-[0.65rem] font-semibold tracking-[0.16em] text-ink-soft uppercase">{TONE_NAME[strategy.tone]}</p>
         <h2 className="mt-1 font-display text-xl leading-tight tracking-tight sm:text-2xl">{strategy.label}</h2>
-        <ReturnHero expected={expected} />
+        <ReturnHero plan={strategy.expectedReturn} best={best} />
       </header>
 
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm">
@@ -224,7 +198,7 @@ function ApproachColumn({
       ) : null}
       {strategy.planText ? <p className="mt-3 text-sm leading-snug text-ink-soft">{strategy.planText}</p> : null}
       {rationale ? <p className="mt-2 text-sm leading-snug">{rationale}</p> : null}
-      {strategy.tone === "jackpot" && strategy.crowd ? <CrowdNote crowd={strategy.crowd} /> : null}
+      {strategy.crowd ? <CrowdNote crowd={strategy.crowd} /> : null}
 
       <div className="mt-3 min-h-0 flex-1">
         <TicketSlip groups={strategy.slipGroups} heading={strategy.label} />
@@ -252,6 +226,12 @@ function ApproachColumn({
               <dd className="num">{formatHkd(shown.stats.totalPayoutHkd)}</dd>
             </div>
           </dl>
+          {shown.expected?.perHundredHkd != null ? (
+            <p className="num mt-2 text-xs leading-snug">
+              Average line over these draws: {formatPerHundred(shown.expected.perHundredHkd)} expected back per HK$100
+              {shown.expected.lossPerYearHkd !== null ? `, losing about ${formatHkd(shown.expected.lossPerYearHkd)} a year` : ""}.
+            </p>
+          ) : null}
           {luck ? <p className="mt-2 text-[0.7rem] leading-snug text-ink-soft">{luck}</p> : null}
           {!shown.usingGate ? <BandSplit tiers={track!.tiers} /> : (
             <p className="mt-3 text-[0.65rem] leading-snug text-ink-soft">
@@ -391,6 +371,7 @@ export function ApproachColumns({
               viewMode={viewMode}
               gate={gate}
               skip={skip}
+              best={strategy.id === bestId}
             />
           ))}
         </div>

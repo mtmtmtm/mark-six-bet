@@ -52,7 +52,7 @@ Import the repository as a Next.js project and use Node.js 24.x and the default 
 
 ## Dashboard
 
-`/` is a concise Mark Six dashboard: top strip for next draw, prize estimate, budget, and hot/cold balls; three columns for jackpot / any-prize / breakeven plans; equity chart below. The page leads with PLAY or SKIP. On SKIP the recommended stake is HK$0 and the tickets sit behind "See the tickets anyway". Cards lead with expected return and expected loss per year, and label realized profit and loss as past results. Hot and cold balls are history only. Budget defaults to HK$20, from HK$10 to HK$1000 (`/?budget=200` or the 20 / 40 / 70 presets). UI lives in `components/dashboard/` and `lib/dashboard/`.
+`/` is a concise Mark Six dashboard: top strip for next draw, prize estimate, budget, and hot/cold balls; three columns for jackpot / any-prize / breakeven plans; equity chart below. The page leads with PLAY or SKIP. On SKIP the recommended stake is HK$0 and the tickets sit behind "See the tickets anyway". Cards lead with each plan's expected return on the next draw. The equity section shows the average expected return and yearly loss, and both label realized profit and loss as past results. Hot and cold balls are history only. Budget defaults to HK$20, from HK$10 to HK$1000 (`/?budget=200` or the 20 / 40 / 70 presets). UI lives in `components/dashboard/` and `lib/dashboard/`.
 
 ## Portfolio engine
 
