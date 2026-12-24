@@ -1,3 +1,4 @@
+import { DrawForecast, priorDraws, type FundBasis } from "../draw-gate/forecast";
 import { FULL_UNIT_HKD } from "../rules";
 import type { Draw } from "../types";
 import { TOTAL_LINES } from "./combinatorics";
@@ -11,7 +12,7 @@ import {
   type CrowdFeatures,
   type CrowdModel,
 } from "./crowd";
-import { expectedPayout } from "./probability";
+import { expectedPayout, lineTierProbabilities } from "./probability";
 import { ticketLines } from "./tickets";
 import type { PrizeTable, Ticket } from "./types";
 
@@ -19,7 +20,7 @@ import type { PrizeTable, Ticket } from "./types";
 export interface FirstPrizeSharingAssumptions {
   /** 1st-division fund to be split among winning units (HKD). */
   fundHkd: number;
-  fundSource: "published-estimate" | "historical-median";
+  fundSource: FundBasis | "historical-median";
   /** Expected turnover for the upcoming draw (HKD). */
   expectedTurnoverHkd: number;
   turnoverBasis: string;
@@ -27,48 +28,28 @@ export interface FirstPrizeSharingAssumptions {
   averageLineOtherUnits: number;
 }
 
-const median = (values: readonly number[]) => {
-  const sorted = [...values].sort((left, right) => left - right);
-  return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
-};
-
 const round = (value: number, places: number) => Math.round(value * 10 ** places) / 10 ** places;
 
-/**
- * Fund: the published estimate when present, else the median 1st-division
- * fund paid in past draws with winners (dividend × units, floored at one unit).
- * Turnover: median of the latest 10 draws of the same kind (Snowball or not),
- * falling back to the latest 10 draws. Uses only past draws.
- */
+/** Same pre-draw fund and sales inputs as the gate, even with an unsorted snapshot. */
 export function firstPrizeSharingAssumptions(
   draws: readonly Draw[],
-  upcoming: { estimatedFirstPrizeHkd: number | null; isSnowball: boolean } | null,
+  upcoming: { estimatedFirstPrizeHkd: number | null; isSnowball: boolean; jackpotHkd?: number | null; drawDate?: string; id?: string } | null,
   fallbackFundHkd: number,
 ): FirstPrizeSharingAssumptions {
-  const newestFirst = [...draws].sort((left, right) => right.drawDate.localeCompare(left.drawDate));
-  const withTurnover = newestFirst.filter((draw) => draw.turnoverHkd && draw.turnoverHkd > 0);
-  const sameKind = upcoming ? withTurnover.filter((draw) => draw.isSnowball === upcoming.isSnowball).slice(0, 10) : [];
-  const basisDraws = sameKind.length >= 3 ? sameKind : withTurnover.slice(0, 10);
-  const expectedTurnoverHkd = median(basisDraws.map((draw) => draw.turnoverHkd!));
-  const turnoverBasis = sameKind.length >= 3
-    ? `median of the latest ${basisDraws.length} ${upcoming!.isSnowball ? "Snowball" : "regular"} draws`
-    : `median of the latest ${basisDraws.length} draws`;
-
-  let fundHkd = upcoming?.estimatedFirstPrizeHkd ?? 0;
-  let fundSource: FirstPrizeSharingAssumptions["fundSource"] = "published-estimate";
-  if (!fundHkd) {
-    const paid = draws
-      .map((draw) => draw.prizes.find((prize) => prize.tier === 1))
-      .filter((prize) => prize && prize.unitPrizeHkd && (prize.winningUnits ?? 0) > 0)
-      .map((prize) => prize!.unitPrizeHkd! * Math.max(1, prize!.winningUnits!));
-    fundHkd = paid.length ? median(paid) : fallbackFundHkd;
-    fundSource = "historical-median";
-  }
+  const model = new DrawForecast();
+  for (const past of priorDraws(draws, upcoming)) model.record(past);
+  const { firstPrizeFundHkd, fundBasis, turnover } = model.evaluate({
+    isSnowball: upcoming?.isSnowball ?? false,
+    estimatedFirstPrizeHkd: upcoming?.estimatedFirstPrizeHkd ?? null,
+    jackpotHkd: upcoming?.jackpotHkd ?? null,
+  });
+  const expectedTurnoverHkd = turnover.amount ?? 0;
   return {
-    fundHkd,
-    fundSource,
+    fundHkd: firstPrizeFundHkd || fallbackFundHkd,
+    fundSource: fundBasis,
     expectedTurnoverHkd,
-    turnoverBasis,
+    turnoverBasis: turnover.basis === "unavailable" ? "No past sales available"
+      : `${turnover.basis === "fund-regression" ? "Sales by fund size" : "Median sales"} from ${turnover.samples} past draws`,
     averageLineOtherUnits: round(expectedOtherUnits(expectedTurnoverHkd / FULL_UNIT_HKD, 1), 4),
   };
 }
@@ -102,18 +83,24 @@ export interface PortfolioCrowdResult {
   crowd: PortfolioCrowd;
   perTicket: TicketCrowd[];
   sharing: PortfolioSharing;
-  /** Expected payout with 1st-prize sharing (tiers 2–7 as in `prizes`). */
+  /** Expected payout with line-specific sharing in divisions 1–3. */
   expectedPayoutHkd: number;
   /** Expected payout if each full unit took the whole 1st-division fund (the naive assumption). */
   expectedPayoutNoSharingHkd: number;
 }
 
-/**
- * Scores every line of a portfolio and prices the 1st prize with expected
- * sharing. Win probabilities are not touched: each line still wins the 1st
- * prize with probability 1 / C(49,6). Tiers 2–3 keep their historical-median
- * dividends, which already include average sharing.
- */
+// In a walk-forward check after 100 training draws, lines below 0.75
+// averaged 0.65 predicted demand vs 0.76 observed tier-3 units relative
+// to uniform. Shrink negative log demand towards zero for pricing only.
+export const pricingDemand = (raw: number) => raw < 1 ? raw ** 0.65 : raw;
+
+function poolShare(units: number, lambda: number) {
+  // For large winner counts (especially tier 3), the first-order Poisson
+  // expansion avoids summing a long tail or underflowing exp(-lambda).
+  return lambda > 50 ? units / (lambda + units - 1) : expectedFundShare(units, lambda);
+}
+
+/** Only the split changes with line demand. All lines keep the same odds. */
 export function portfolioCrowd(
   tickets: readonly Ticket[],
   model: CrowdModel,
@@ -121,22 +108,35 @@ export function portfolioCrowd(
   assumptions: FirstPrizeSharingAssumptions,
 ): PortfolioCrowdResult {
   const unitsSold = assumptions.expectedTurnoverHkd / FULL_UNIT_HKD;
+  const probabilities = lineTierProbabilities();
   const featureTotals = Object.fromEntries(CROWD_FEATURES.map((name) => [name, 0])) as CrowdFeatures;
   const demands: number[] = [];
   let lambdaTotal = 0;
   let shareTotal = 0;
   let firstPrizeExpected = 0;
+  let otherVariableExpected = 0;
+  let naiveFirstPrize = 0;
   const perTicket = tickets.map((ticket) => {
     const ownUnits = ticket.lineStakeHkd / FULL_UNIT_HKD;
+    // The table already includes average sharing. Adjust by the ratio of
+    // shares to preserve its payout per dollar at demand 1 for either stake.
+    const pools = [2, 3].map((tier) => {
+      const lambda = unitsSold * probabilities[tier];
+      const uniform = poolShare(ownUnits, lambda);
+      return { lambda, payout: ownUnits * probabilities[tier] * prizes[tier] / uniform };
+    });
     const ticketDemands = ticketLines(ticket).map((line) => {
-      const demand = relativeDemand(model, line);
+      const demand = pricingDemand(relativeDemand(model, line));
       const lambda = expectedOtherUnits(unitsSold, demand);
-      const share = expectedFundShare(ownUnits, lambda);
+      // With no sales history, omit first prize just as the gate does.
+      const share = unitsSold > 0 ? expectedFundShare(ownUnits, lambda) : 0;
       const features = crowdFeatures(line);
       for (const name of CROWD_FEATURES) featureTotals[name] += features[name];
       lambdaTotal += lambda;
       shareTotal += share;
       firstPrizeExpected += (assumptions.fundHkd * share) / TOTAL_LINES;
+      naiveFirstPrize += assumptions.fundHkd * ownUnits / TOTAL_LINES;
+      for (const pool of pools) otherVariableExpected += pool.payout * poolShare(ownUnits, pool.lambda * demand);
       demands.push(demand);
       return demand;
     });
@@ -146,8 +146,7 @@ export function portfolioCrowd(
 
   const lines = demands.length;
   const meanDemand = lines ? demands.reduce((sum, value) => sum + value, 0) / lines : 1;
-  const otherTiers = expectedPayout(tickets, [0, 0, ...prizes.slice(2)]);
-  const naive = expectedPayout(tickets, [0, assumptions.fundHkd, ...prizes.slice(2)]);
+  const otherTiers = otherVariableExpected + expectedPayout(tickets, [0, 0, 0, 0, ...prizes.slice(4)]);
   return {
     crowd: {
       crowdScore: round(Math.log2(meanDemand), 3),
@@ -164,6 +163,6 @@ export function portfolioCrowd(
       expectedFundShare: round(lines ? shareTotal / lines : 0, 4),
     },
     expectedPayoutHkd: otherTiers + firstPrizeExpected,
-    expectedPayoutNoSharingHkd: naive,
+    expectedPayoutNoSharingHkd: otherTiers + naiveFirstPrize,
   };
 }
