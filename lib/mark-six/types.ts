@@ -15,11 +15,21 @@ interface DrawIdentity {
   snowballName: string | null;
 }
 
+/** Last figures HKJC advertised before sales closed, archived by the sync. */
+export interface PreDrawEstimate {
+  estimatedFirstPrizeHkd: number | null;
+  jackpotHkd: number | null;
+  /** ISO time of the scrape that saw these figures. Always before the draw. */
+  capturedAt: string;
+}
+
 export interface Draw extends DrawIdentity {
   numbers: SixNumbers;
   specialNumber: number;
   turnoverHkd: number | null;
   prizes: DrawPrize[];
+  /** Absent for draws settled before the archive existed. */
+  preDrawEstimate?: PreDrawEstimate | null;
 }
 
 export interface ScheduledDraw extends DrawIdentity {
