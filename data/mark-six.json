@@ -1,5 +1,5 @@
 {
-  "meta": {"lastScrapeAt":"2026-12-31T09:35:16.331Z","source":"https://info.cld.hkjc.com/graphql/base/"},
+  "meta": {"lastScrapeAt":"2027-01-01T09:54:48.314Z","source":"https://info.cld.hkjc.com/graphql/base/"},
   "draws": [
     {"id":"2026-137","drawNo":"26/137","drawDate":"2026-12-27","numbers":[1,3,17,25,26,33],"specialNumber":11,"turnoverHkd":44057270,"prizes":[{"tier":1,"unitPrizeHkd":0,"winningUnits":0},{"tier":2,"unitPrizeHkd":162780,"winningUnits":8},{"tier":3,"unitPrizeHkd":38070,"winningUnits":91.2},{"tier":4,"unitPrizeHkd":9600,"winningUnits":440.5},{"tier":5,"unitPrizeHkd":640,"winningUnits":5408.1},{"tier":6,"unitPrizeHkd":320,"winningUnits":10270.9},{"tier":7,"unitPrizeHkd":40,"winningUnits":81108.7}],"isSnowball":false,"snowballCode":null,"snowballName":null,"preDrawEstimate":{"estimatedFirstPrizeHkd":8000000,"jackpotHkd":1545665,"capturedAt":"2026-12-26T13:39:56.121Z"}},
     {"id":"2026-136","drawNo":"26/136","drawDate":"2026-12-24","numbers":[8,24,26,27,40,46],"specialNumber":39,"turnoverHkd":41308755,"prizes":[{"tier":1,"unitPrizeHkd":8000000,"winningUnits":1},{"tier":2,"unitPrizeHkd":0,"winningUnits":0},{"tier":3,"unitPrizeHkd":84110,"winningUnits":49},{"tier":4,"unitPrizeHkd":9600,"winningUnits":168},{"tier":5,"unitPrizeHkd":640,"winningUnits":3528.9},{"tier":6,"unitPrizeHkd":320,"winningUnits":4278.7},{"tier":7,"unitPrizeHkd":40,"winningUnits":70207.5}],"isSnowball":false,"snowballCode":null,"snowballName":null,"preDrawEstimate":{"estimatedFirstPrizeHkd":8000000,"jackpotHkd":0,"capturedAt":"2026-12-24T03:53:02.469Z"}},
@@ -674,6 +674,6 @@
     {"id":"2027-001","drawNo":"27/001","drawDate":"2027-01-02","drawAt":"2027-01-02T21:30:00+08:00","drawTimeSource":"usual-time","salesCloseAt":"2027-01-02T21:15:00+08:00","estimatedFirstPrizeHkd":128000000,"jackpotHkd":95000000,"isSnowball":true,"snowballCode":"SBD","snowballName":"New Year Snowball"}
   ],
   "pendingPreDrawEstimates": {
-    "2027-001": {"estimatedFirstPrizeHkd":128000000,"jackpotHkd":95000000,"capturedAt":"2026-12-31T09:35:16.331Z"}
+    "2027-001": {"estimatedFirstPrizeHkd":128000000,"jackpotHkd":95000000,"capturedAt":"2027-01-01T09:54:48.314Z"}
   }
 }
